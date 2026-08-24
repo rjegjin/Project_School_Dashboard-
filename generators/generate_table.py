@@ -71,6 +71,7 @@ SLOT_COLS = {
     "전기":   ("전기_접수학교", "전기_결과"),
     "후기":   ("후기_접수학교", "후기_결과"),
 }
+SLOT_ORDER = ["영재고", "전기", "후기"]
 TYPE_SLOT = {"영재고": "영재고"}
 TYPE_SLOT.update({t: "전기" for t in ["과학고", "예술계고", "특성화고"]})
 
@@ -115,10 +116,10 @@ def pick_slot(hope_type: str, slots: dict) -> str:
     """
     # 접수학교가 적힌 슬롯이 우선이다. 학교 없이 결과만 있는 칸(오입력)이
     # 더 늦은 슬롯이라는 이유로 선택되면, 어느 학교 결과인지 모르는 채로 표시된다.
-    for slot in ("후기", "전기", "영재고"):
+    for slot in reversed(SLOT_ORDER):
         if slots.get(slot, ("", ""))[0]:
             return slot
-    for slot in ("후기", "전기", "영재고"):
+    for slot in reversed(SLOT_ORDER):
         if slots.get(slot, ("", ""))[1]:
             return slot
     return TYPE_SLOT.get(hope_type, "후기")
@@ -188,6 +189,17 @@ def fetch_from_tracking(year: str):
         school, result = slots[slot]
         status, kind = result_status(result)
 
+        # 끝난 앞 단계도 남긴다. 영재고 떨어지고 전기고로 넘어간 학생은
+        # 최신 슬롯만 보면 "지원중"으로만 보여 불합격 이력이 사라진다.
+        history = []
+        for past in SLOT_ORDER:
+            if past == slot:
+                break
+            ps, pr = slots.get(past, ("", ""))
+            plabel, pkind = result_status(pr)
+            if ps and pkind in ("fail", "giveup"):
+                history.append(f"{ps} {plabel}")
+
         # 최종배정학교는 진학부 확정값이라 결과 코드보다 우선한다.
         assigned = get(r, "최종배정학교")
         if assigned:
@@ -205,6 +217,7 @@ def fetch_from_tracking(year: str):
             "raw":    result,
             "needs_check": "확인필요" in get(r, "데이터상태"),
             "applied": bool(school),
+            "history": history,
             "grade": get(r, "학년"),
             "early_grad": get(r, "조기졸업여부").upper() in ("O", "○", "예", "1", "TRUE"),
         })
@@ -261,6 +274,10 @@ def make_section(title: str, students: list) -> str:
             # 시트 입력이 어긋난 행은 배지 색을 바꾸지 않고 학교명 옆에만 표시한다 (인쇄 가독성).
             if s.get("needs_check"):
                 hope_mark += '<span class="ml-1 text-[10px] text-amber-600 font-bold" title="입시_트래킹 데이터상태=확인필요">⚠</span>'
+            # 지난 단계 이력 — 취소선으로 "이미 끝난 일"임을 보인다
+            history_html = "".join(
+                f'<div class="text-[10px] text-slate-400 line-through">{h}</div>'
+                for h in s.get("history", []))
             early_badge = ""
             if s.get("early_grad"):
                 grade = s.get("grade") or "2"
@@ -272,7 +289,7 @@ def make_section(title: str, students: list) -> str:
                 <td class="text-center py-2 border-r border-gray-100 text-gray-600">{class_label}</td>
                 <td class="text-center py-2 border-r border-gray-100 font-semibold text-gray-800">{s['name']}</td>
                 <td class="text-center py-2 border-r border-gray-100 text-xs {gender_cls}">{s['gender']}</td>
-                <td class="py-2 border-r border-gray-100 pl-2 font-medium text-gray-700">{s['school']}{hope_mark}{early_badge}</td>
+                <td class="py-2 border-r border-gray-100 pl-2 font-medium text-gray-700">{s['school']}{hope_mark}{early_badge}{history_html}</td>
                 <td class="text-center py-2">{make_badge(s['status'], s.get('kind', 'pending'), s.get('raw', ''))}</td>
             </tr>"""
 

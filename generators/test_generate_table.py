@@ -39,6 +39,10 @@ def test_pick_slot():
     assert g.pick_slot("영재고", slots) == "영재고"
 
 
+def test_slot_order_is_chronological():
+    assert g.SLOT_ORDER == ["영재고", "전기", "후기"]
+
+
 def test_badge_keeps_raw():
     html = g.make_badge("최종 합격", "final", "서울과학고 최종합")
     assert "bg-green-100" in html and "시트 원문: 서울과학고 최종합" in html
