@@ -71,6 +71,8 @@ SLOT_COLS = {
     "전기":   ("전기_접수학교", "전기_결과"),
     "후기":   ("후기_접수학교", "후기_결과"),
 }
+# 슬롯 → 그 슬롯의 유형이 적힌 입시_트래킹 컬럼. 영재고 슬롯은 유형이 자명하다.
+SLOT_TYPE_COL = {"전기": "전기_유형", "후기": "후기_유형"}
 SLOT_ORDER = ["영재고", "전기", "후기"]
 TYPE_SLOT = {"영재고": "영재고"}
 TYPE_SLOT.update({t: "전기" for t in ["과학고", "예술계고", "특성화고"]})
@@ -125,6 +127,17 @@ def pick_slot(hope_type: str, slots: dict) -> str:
     return TYPE_SLOT.get(hope_type, "후기")
 
 
+def pick_section(hope_type: str, slot: str, school: str, slot_type: str) -> str:
+    """어느 섹션에서 이 학생을 판단할지 — "지금 진행 중인 전형" 기준.
+
+    영재고 떨어지고 세종과학고에 접수했으면 과학고 칸에서 봐야 한다.
+    희망유형(영재고)은 이미 끝난 이야기다. 아직 접수 전이면 희망유형이 맞다.
+    """
+    if not school:
+        return hope_type
+    return (slot if slot == "영재고" else slot_type) or hope_type
+
+
 # ==========================================
 # 데이터 수집
 # ==========================================
@@ -156,7 +169,7 @@ def fetch_from_tracking(year: str):
 
     idx = {}
     for name in ["학년", "반", "번호", "조기졸업여부", "데이터상태", "최종배정학교"] + \
-                [c for pair in SLOT_COLS.values() for c in pair]:
+                [c for pair in SLOT_COLS.values() for c in pair] + list(SLOT_TYPE_COL.values()):
         idx[name] = col(name)
     idx["성명"] = col("성명", "이름")
     idx["성별"] = col("성별")
@@ -205,12 +218,16 @@ def fetch_from_tracking(year: str):
         if assigned:
             school, status, kind, result = assigned, "배정완료", "assigned", assigned
 
+        slot_type = get(r, SLOT_TYPE_COL[slot]) if slot in SLOT_TYPE_COL else ""
+        section_type = pick_section(hope_type, slot, school, slot_type)
+
         students.append({
             "class":  get(r, "반"),
             "num":    get(r, "번호"),
             "name":   name,
             "gender": get(r, "성별"),
-            "type":   hope_type,
+            "type":   section_type,
+            "hope_type": hope_type,
             "school": school or get(r, "희망학교") or hope_type,
             "status": status,
             "kind":   kind,

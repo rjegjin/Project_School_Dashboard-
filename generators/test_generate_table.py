@@ -43,6 +43,15 @@ def test_slot_order_is_chronological():
     assert g.SLOT_ORDER == ["영재고", "전기", "후기"]
 
 
+def test_pick_section():
+    """영재고 불합 후 세종과학고 접수 = 과학고 섹션 (2026-08 오승민 사례)"""
+    assert g.pick_section("영재고", "전기", "세종과학고", "과학고") == "과학고"
+    assert g.pick_section("영재고", "영재고", "서울과학고", "") == "영재고"
+    assert g.pick_section("영재고", "영재고", "", "") == "영재고"      # 접수 전 → 희망
+    assert g.pick_section("일반고", "후기", "", "") == "일반고"
+    assert g.pick_section("자사고", "후기", "휘문고", "") == "자사고"   # 유형 미분류 → 희망 유지
+
+
 def test_badge_keeps_raw():
     html = g.make_badge("최종 합격", "final", "서울과학고 최종합")
     assert "bg-green-100" in html and "시트 원문: 서울과학고 최종합" in html
