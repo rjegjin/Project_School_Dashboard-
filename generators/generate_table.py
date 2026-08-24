@@ -41,6 +41,30 @@ LATE_TYPES  = ["자사고", "외고/국제고", "비평준화고", "기타/대�
 
 OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "..", "reports")
 
+# 섹션 헤더 색 — 전기고는 연두, 후기고 중 예술계고·자사고·외고/국제고는 분홍.
+# oklab: 밝기(L)를 고정해 두 색의 인쇄 농도를 맞춘다. hex는 oklab 미지원 브라우저용 대체값.
+PALETTE = {
+    "green": ("#e6f4ea", "oklab(0.93 -0.052 0.03)", "#2f6b46", "oklab(0.45 -0.087 0.05)",
+              "#c7e5d3", "oklab(0.86 -0.061 0.035)"),
+    "pink":  ("#fbe8ee", "oklab(0.93 0.055 -0.005)", "#8f3355", "oklab(0.48 0.139 -0.012)",
+              "#f2cdd9", "oklab(0.86 0.070 -0.006)"),
+}
+SECTION_COLOR = dict(
+    {t: "green" for t in ["영재고", "과학고", "특성화고"]},
+    **{t: "pink" for t in ["예술계고", "자사고", "외고/국제고"]},
+)
+
+
+def header_style(section_title: str) -> str:
+    key = SECTION_COLOR.get(section_title)
+    if not key:
+        return ""
+    bg, bg_ok, fg, fg_ok, bd, bd_ok = PALETTE[key]
+    return (f'style="background:{bg};background:{bg_ok};'
+            f'color:{fg};color:{fg_ok};'
+            f'border-bottom-color:{bd};border-bottom-color:{bd_ok}"')
+
+
 # 입시_트래킹 시기 슬롯 (2026-07-07 재설계). 유형 → 그 학생이 속한 슬롯.
 SLOT_COLS = {
     "영재고": ("영재고_접수", "영재고_결과"),
@@ -224,6 +248,7 @@ def section_summary(students: list) -> str:
 
 def make_section(title: str, students: list) -> str:
     summary = section_summary(students)
+    style = header_style(title)
     if not students:
         rows_html = f'<tr><td colspan="6" class="text-center py-6 text-gray-300 text-xs">해당 없음</td></tr>'
     else:
@@ -253,7 +278,7 @@ def make_section(title: str, students: list) -> str:
 
     return f"""
     <div class="flex-1 min-w-0 bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <h3 class="text-center font-bold bg-slate-50 py-2.5 border-b border-gray-200 text-slate-700 text-sm">
+        <h3 class="text-center font-bold bg-slate-50 py-2.5 border-b border-gray-200 text-slate-700 text-sm" {style}>
             {title}
             <span class="ml-1 inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-200 text-slate-600">{len(students)}</span>
             <div class="font-normal text-[10px] text-slate-400 mt-0.5">{summary}</div>
