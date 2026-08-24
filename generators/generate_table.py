@@ -52,7 +52,9 @@ TYPE_SLOT.update({t: "전기" for t in ["과학고", "예술계고", "특성화�
 
 # 결과 칸은 사람이 손으로 적는다. "최종합", "최종 합격", "서울과학고 최종합"이 다 같은 뜻이다.
 # 표준 코드(sync_type_to_tracking.RESULT_CODES)만 받지 말고 단계·합불을 따로 읽는다.
-STAGE_RE = re.compile(r"(최종|추가|예비|[1-3])\s*차?")
+STAGE_RE = re.compile(r"(최종|추가|예비|[1-4])\s*차?")
+# 3차·4차 합격은 마지막 관문이라 최종 합격과 같다 (2026-08 확정)
+FINAL_STAGES = {"최종", "3", "4", ""}
 FAIL_RE  = re.compile(r"불합격?|불$|탈락|미달|^[xX]\b|^[xX][^가-힣a-zA-Z]")
 PASS_RE  = re.compile(r"합격?")
 GIVEUP_RE = re.compile(r"포기|취소|철회|미접수")
@@ -73,8 +75,9 @@ def result_status(raw: str):
     if FAIL_RE.search(v):
         return (f"{label} 불합격".strip(), "fail")
     if PASS_RE.search(v):
-        kind = "final" if stage in ("최종", "") else "stage"
-        return (f"{label} 합격".strip(), kind)
+        if stage in FINAL_STAGES:
+            return "최종 합격", "final"
+        return (f"{label} 합격".strip(), "stage")
     if stage:
         return (f"{label} 진행중", "pending")
     return raw.strip(), "check"  # 단계도 합불도 못 읽음 — 원문 그대로 보여주고 확인 요청

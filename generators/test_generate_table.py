@@ -5,20 +5,18 @@ import generate_table as g
 
 def test_pass_variants():
     """3차 합격·최종 합격·최종합은 전부 합격이다."""
-    for raw in ["최종합", "최종 합격", "최종합격", "서울과학고 최종합", "합격", "합"]:
+    # 3차·4차 합격은 마지막 관문 = 최종 합격
+    for raw in ["최종합", "최종 합격", "최종합격", "서울과학고 최종합", "합격", "합", "3차합", "3차 합격", "4차합"]:
         label, kind = g.result_status(raw)
-        assert kind == "final", (raw, label, kind)
-    for raw in ["3차합", "3차 합격", "2차합", "1차합격"]:
-        label, kind = g.result_status(raw)
-        assert kind == "stage", (raw, label, kind)
-    assert g.result_status("3차 합격")[0] == "3차 합격"
-    assert g.result_status("서울과학고 최종합")[0] == "최종 합격"
+        assert (label, kind) == ("최종 합격", "final"), (raw, label, kind)
+    for raw in ["2차합", "1차합격", "1차 합격"]:
+        assert g.result_status(raw)[1] == "stage", raw
 
 
 def test_fail_variants():
-    for raw in ["1차불", "불합격", "최종불", "2차 불합격", "탈락", "x(인천)"]:
+    for raw in ["1차불", "불합격", "최종불", "최종 불합격", "2차 불합격", "탈락", "x(인천)"]:
         assert g.result_status(raw)[1] == "fail", raw
-    assert g.result_status("1차불")[0] == "1차 불합격"
+    assert g.result_status("최종 불합격")[0] == "최종 불합격"
 
 
 def test_other():
