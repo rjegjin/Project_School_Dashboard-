@@ -89,9 +89,13 @@ def pick_slot(hope_type: str, slots: dict) -> str:
     데이터가 있는 가장 늦은 슬롯이 현재 진행 단계다(sync_type_to_tracking.data_status와 동일 규칙).
     아무 슬롯도 안 찼으면 희망유형이 속한 슬롯 — 아직 접수 전이라는 뜻이다.
     """
+    # 접수학교가 적힌 슬롯이 우선이다. 학교 없이 결과만 있는 칸(오입력)이
+    # 더 늦은 슬롯이라는 이유로 선택되면, 어느 학교 결과인지 모르는 채로 표시된다.
     for slot in ("후기", "전기", "영재고"):
-        school, result = slots.get(slot, ("", ""))
-        if school or result:
+        if slots.get(slot, ("", ""))[0]:
+            return slot
+    for slot in ("후기", "전기", "영재고"):
+        if slots.get(slot, ("", ""))[1]:
             return slot
     return TYPE_SLOT.get(hope_type, "후기")
 

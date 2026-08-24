@@ -34,6 +34,9 @@ def test_pick_slot():
     assert g.pick_slot("일반고", empty) == "후기"
     slots = dict(empty, 영재고=("대구과학고", "1차불"), 전기=("한성과학고", ""))
     assert g.pick_slot("영재고", slots) == "전기"           # 가장 늦은 슬롯이 현재 단계
+    # 학교 없이 결과만 들어간 칸은 더 늦은 슬롯이어도 접수학교가 있는 슬롯에 밀린다
+    slots = dict(empty, 영재고=("서울과학고", "최종 합격"), 전기=("", "최종 합격"))
+    assert g.pick_slot("영재고", slots) == "영재고"
 
 
 def test_badge_keeps_raw():
