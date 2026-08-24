@@ -36,30 +36,17 @@ SPREADSHEET_IDS = {
     "2026": "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0",
 }
 
-TYPE_MAP = {
-    7: "영재고",
-    8: "과학고",
-    9: "특성화고",     # J 마이스터고·특성화고 (K는 학과 — 유형 아님)
-    11: "예술계고",    # L (2026-08 이동)
-    12: "자사고",
-    13: "외고/국제고",
-    14: "일반고",
-    15: "기타/대안",
-}
+from class_sheet_schema import COLS, TYPE_MAP, SLOT_COLS  # 컬럼 위치는 한 곳에서만
 
 PRIORITY = ["영재고", "과학고", "예술계고", "특성화고", "자사고", "외고/국제고", "기타/대안", "일반고"]
 EMPTY_MARKERS = {"", "X", "x", "0"}
 CHECK_MARKERS = {"O", "o", "○"}
 
-# 반별 시트 시기 슬롯: (접수학교 col, 결과 col) 0-based
-SLOT_COLS = {
-    "영재고": (21, 22),  # V, W
-    "전기": (23, 24),    # X, Y
-    "후기": (25, 26),    # Z, AA
-}
 SLOT_ORDER = ["영재고", "전기", "후기"]
 # 반별 시트 결과 칸 드롭다운과 동일 (normalize_results.py가 설정). 그 밖의 값은 "결과코드비표준"
 RESULT_CODES = {"불합격", "1차 합격", "2차 합격", "최종 합격", "최종 불합격", "포기"}
+# 더 갈 단계가 없는 결과 — 여기까지 오면 데이터상태를 "확인"으로 닫는다
+CLOSED_RESULTS = {"불합격", "최종 합격", "최종 불합격", "포기"}
 
 SCHEMA_COLUMNS = [
     "학년",
@@ -169,7 +156,7 @@ def detect_school(row: list[str], school_type: str) -> str:
 
 def detect_slots(row: list[str]) -> dict[str, dict]:
     """반별 시트 V:AA 시기 슬롯 블록을 판정한다."""
-    row = row + [""] * (28 - len(row))
+    row = row + [""] * (max(SLOT_COLS["후기"]) + 1 - len(row))
     slots: dict[str, dict] = {}
     for slot, (school_col, result_col) in SLOT_COLS.items():
         school = norm(row[school_col])
@@ -335,7 +322,10 @@ def data_status(hope_type: str, slots: dict[str, dict], final_assigned: str) -> 
     if any(s["flags"] for s in slots.values()):
         return "확인필요"
     for slot in reversed(SLOT_ORDER):  # 가장 늦은 시기 슬롯이 현재 진행 단계
-        if slots.get(slot, {}).get("school"):
+        result = slots.get(slot, {}).get("result", "")
+        if result in CLOSED_RESULTS:
+            return "확인"  # 결과까지 들어왔다 = 그 학생 기록은 끝
+        if slots.get(slot, {}).get("school") or result:
             return f"{slot}진행"
     if hope_type:
         return "희망만"

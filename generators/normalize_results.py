@@ -25,10 +25,10 @@ SPREADSHEET_IDS = {
     "2026": "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0",
 }
 
-# 반별 시트 시기 슬롯 (0-based): 영재고 V/W, 전기 X/Y, 후기 Z/AA
-SLOTS = {"영재고": (21, 22), "전기": (23, 24), "후기": (25, 26)}
+from class_sheet_schema import COLS, SLOT_COLS as SLOTS
+
 HEADER_ROWS = 2
-NAME_COL = 2  # C열 성명
+NAME_COL = COLS["성명"]
 
 RESULT_CODES = ["불합격", "1차 합격", "2차 합격", "최종 합격", "최종 불합격", "포기"]
 BACKUP_DIR = os.path.join(os.path.dirname(__file__), "..", "backups")
@@ -93,7 +93,7 @@ def main():
     entries = []  # (title, row1, name, slot, school, raw)
     for t, vr in zip(titles, resp["valueRanges"]):
         for i, r in enumerate(vr.get("values", [])[HEADER_ROWS:], start=HEADER_ROWS + 1):
-            r = r + [""] * (27 - len(r))
+            r = r + [""] * (max(COLS.values()) + 1 - len(r))
             for slot, (sc, rc) in SLOTS.items():
                 if r[sc].strip() or r[rc].strip():
                     entries.append((t, i, r[NAME_COL].strip(), slot, r[sc].strip(), r[rc].strip()))

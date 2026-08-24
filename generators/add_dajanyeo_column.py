@@ -35,7 +35,9 @@ SPREADSHEET_IDS = {
     "2026": "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0",
 }
 
-INSERT_AT_COL = 20   # 0-based; 장애(19) 바로 다음
+from class_sheet_schema import COLS
+
+INSERT_AT_COL = COLS["다자녀(3인+)"]   # 0-based; 장애 바로 다음
 NEW_COL_HEADER = "다자녀\n(3인+)"
 
 # 헤더가 있는 행(0-based): HEADER1=0, HEADER2=1

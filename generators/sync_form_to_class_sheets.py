@@ -19,28 +19,32 @@ def get_sheet_client():
     return gspread.authorize(creds)
 
 # ── 컬럼 인덱스 (0-based) ───────────────────────────────────────────────────
-# 반별 시트 기준
-COL_BAN     = 0   # A: 반
-COL_NUM     = 1   # B: 번호
-COL_NAME    = 2   # C: 성명
-COL_GENDER  = 3   # D: 성별
-COL_SOCIAL  = 4   # E: 사회통합전형
-COL_SPECIAL = 5   # F: 특례
-COL_BOHUN   = 6   # G: 보훈
-COL_YOUNG   = 7   # H: 영재고
-COL_SCI     = 8   # I: 과학고
-COL_MEISTER = 9   # J: 마이스터고/특성화고
-COL_DEPT    = 10  # K: 특성,마이스터 학과
-COL_ART     = 11  # L: 예술계고 (2026-08 이동: 후기고라 전기고 오른쪽으로)
-COL_JASA   = 12  # M: 자사고
-COL_INTL   = 13  # N: 국제고/외국어고
-COL_ILBAN  = 14  # O: 일반고
-COL_ETC    = 15  # P: 기타(대안)
-COL_TWIN   = 16  # Q: 쌍둥이
-COL_VIOL   = 17  # R: 학폭
-COL_TEACH  = 18  # S: 교직원자녀
-COL_DISAB        = 19  # T: 장애(본인,형제자매)
-COL_SPECIAL_NOTE = 20  # U: 특이사항 세부내용 (폼 신규 → 시트에 자동 추가)
+# 위치는 class_sheet_schema 한 곳에서만 정한다 (열을 옮겨도 여기는 안 고친다)
+from class_sheet_schema import COLS
+
+COL_BAN     = COLS["반"]
+COL_NUM     = COLS["번호"]
+COL_NAME    = COLS["성명"]
+COL_GENDER  = COLS["성별"]
+COL_SOCIAL  = COLS["사회통합전형"]
+COL_SPECIAL = COLS["특례"]
+COL_BOHUN   = COLS["보훈"]
+COL_TWIN    = COLS["쌍둥이"]
+COL_VIOL    = COLS["학폭"]
+COL_TEACH   = COLS["교직원자녀"]
+COL_DISAB   = COLS["장애"]
+COL_DAJA    = COLS["다자녀(3인+)"]
+COL_YOUNG   = COLS["영재고"]
+COL_SCI     = COLS["과학고"]
+COL_MEISTER = COLS["특성화고"]
+COL_DEPT    = COLS["학과"]
+COL_ART     = COLS["예술계고"]
+COL_JASA    = COLS["자사고"]
+COL_INTL    = COLS["외고/국제고"]
+COL_ILBAN   = COLS["일반고"]
+COL_ETC     = COLS["기타/대안"]
+# 폼 자유서술 전용 열. 예전에는 다자녀 열과 인덱스가 겹쳐 덮어썼다 (2026-08 수정)
+COL_SPECIAL_NOTE = COLS["특이사항세부"]
 
 # 데이터 행 시작 (헤더 2행 이후)
 DATA_START_ROW = 2  # 0-based index
