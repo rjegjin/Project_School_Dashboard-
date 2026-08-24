@@ -3,13 +3,30 @@
 import generate_table as g
 
 
-def test_result_codes():
-    assert g.result_status("최종합") == ("최종합격", False)
-    assert g.result_status("1차불") == ("불합격", False)
-    assert g.result_status("") == ("지원중", False)
-    # 비표준 코드는 임의 해석하지 않고 원문 + 확인필요
-    assert g.result_status("x(인천)") == ("x(인천)", True)
-    assert g.result_status("합격") == ("합격", True)
+def test_pass_variants():
+    """3차 합격·최종 합격·최종합은 전부 합격이다."""
+    for raw in ["최종합", "최종 합격", "최종합격", "서울과학고 최종합", "합격", "합"]:
+        label, kind = g.result_status(raw)
+        assert kind == "final", (raw, label, kind)
+    for raw in ["3차합", "3차 합격", "2차합", "1차합격"]:
+        label, kind = g.result_status(raw)
+        assert kind == "stage", (raw, label, kind)
+    assert g.result_status("3차 합격")[0] == "3차 합격"
+    assert g.result_status("서울과학고 최종합")[0] == "최종 합격"
+
+
+def test_fail_variants():
+    for raw in ["1차불", "불합격", "최종불", "2차 불합격", "탈락", "x(인천)"]:
+        assert g.result_status(raw)[1] == "fail", raw
+    assert g.result_status("1차불")[0] == "1차 불합격"
+
+
+def test_other():
+    assert g.result_status("") == ("지원중", "pending")
+    assert g.result_status("1차") == ("1차 진행중", "pending")
+    assert g.result_status("포기") == ("포기", "giveup")
+    # 단계도 합불도 못 읽으면 원문 그대로 + 확인 요청
+    assert g.result_status("서류보완중") == ("서류보완중", "check")
 
 
 def test_pick_slot():
@@ -21,9 +38,15 @@ def test_pick_slot():
     assert g.pick_slot("영재고", slots) == "전기"           # 가장 늦은 슬롯이 현재 단계
 
 
-def test_badge():
-    assert "bg-green-100" in g.make_badge("최종합격")
-    assert "⚠" in g.make_badge("합격", True)
+def test_badge_keeps_raw():
+    html = g.make_badge("최종 합격", "final", "서울과학고 최종합")
+    assert "bg-green-100" in html and "시트 원문: 서울과학고 최종합" in html
+
+
+def test_section_summary():
+    ss = [{"kind": "final"}, {"kind": "stage"}, {"kind": "pending"},
+          {"kind": "fail"}, {"kind": "check"}, {"kind": "pending", "needs_check": True}]
+    assert g.section_summary(ss) == "합격 1 · 진행 1 · 대기 2 · 종료 1 · ⚠ 확인 2"
 
 
 if __name__ == "__main__":

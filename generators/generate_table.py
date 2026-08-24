@@ -15,6 +15,7 @@
 
 import sys
 import os
+import re
 import gspread
 from google.oauth2.service_account import Credentials
 from datetime import datetime
@@ -49,21 +50,34 @@ SLOT_COLS = {
 TYPE_SLOT = {"영재고": "영재고"}
 TYPE_SLOT.update({t: "전기" for t in ["과학고", "예술계고", "특성화고"]})
 
-# sync_type_to_tracking.RESULT_CODES 와 1:1. 여기 없는 값은 비표준 → ⚠ 확인필요
-RESULT_LABEL = {
-    "1차합": "1차합격", "2차합": "2차합격", "최종합": "최종합격",
-    "1차불": "불합격", "2차불": "불합격", "최종불": "불합격", "포기": "포기",
-}
+# 결과 칸은 사람이 손으로 적는다. "최종합", "최종 합격", "서울과학고 최종합"이 다 같은 뜻이다.
+# 표준 코드(sync_type_to_tracking.RESULT_CODES)만 받지 말고 단계·합불을 따로 읽는다.
+STAGE_RE = re.compile(r"(최종|추가|예비|[1-3])\s*차?")
+FAIL_RE  = re.compile(r"불합격?|불$|탈락|미달|^[xX]\b|^[xX][^가-힣a-zA-Z]")
+PASS_RE  = re.compile(r"합격?")
+GIVEUP_RE = re.compile(r"포기|취소|철회|미접수")
 
 
-def result_status(raw: str) -> tuple:
-    """결과 코드 → (표시 상태, 확인필요 여부)"""
-    v = (raw or "").strip()
+def result_status(raw: str):
+    """결과 원문 → (표시 라벨, 종류). 종류로 색과 집계가 갈린다."""
+    v = re.sub(r"\s+", "", raw or "")
     if not v:
-        return "지원중", False
-    if v in RESULT_LABEL:
-        return RESULT_LABEL[v], False
-    return v, True  # 비표준 코드는 고쳐 읽지 않고 그대로 띄우고 확인을 요청한다
+        return "지원중", "pending"
+    if GIVEUP_RE.search(v):
+        return "포기", "giveup"
+
+    m = STAGE_RE.search(v)
+    stage = m.group(1) if m else ""
+    label = {"최종": "최종", "추가": "추가", "예비": "예비"}.get(stage, f"{stage}차" if stage else "")
+
+    if FAIL_RE.search(v):
+        return (f"{label} 불합격".strip(), "fail")
+    if PASS_RE.search(v):
+        kind = "final" if stage in ("최종", "") else "stage"
+        return (f"{label} 합격".strip(), kind)
+    if stage:
+        return (f"{label} 진행중", "pending")
+    return raw.strip(), "check"  # 단계도 합불도 못 읽음 — 원문 그대로 보여주고 확인 요청
 
 
 def pick_slot(hope_type: str, slots: dict) -> str:
@@ -141,14 +155,12 @@ def fetch_from_tracking(year: str):
 
         slot = pick_slot(hope_type, slots)
         school, result = slots[slot]
-        status, check = result_status(result)
+        status, kind = result_status(result)
 
         # 최종배정학교는 진학부 확정값이라 결과 코드보다 우선한다.
         assigned = get(r, "최종배정학교")
         if assigned:
-            school, status, check = assigned, "배정완료", False
-        if not check and "확인필요" in get(r, "데이터상태"):
-            check = True
+            school, status, kind, result = assigned, "배정완료", "assigned", assigned
 
         students.append({
             "class":  get(r, "반"),
@@ -158,7 +170,9 @@ def fetch_from_tracking(year: str):
             "type":   hope_type,
             "school": school or get(r, "희망학교") or hope_type,
             "status": status,
-            "check":  check,
+            "kind":   kind,
+            "raw":    result,
+            "needs_check": "확인필요" in get(r, "데이터상태"),
             "applied": bool(school),
             "grade": get(r, "학년"),
             "early_grad": get(r, "조기졸업여부").upper() in ("O", "○", "예", "1", "TRUE"),
@@ -171,25 +185,38 @@ def fetch_from_tracking(year: str):
 # ==========================================
 # HTML 생성
 # ==========================================
-def make_badge(status: str, check: bool = False) -> str:
+def make_badge(status: str, kind: str = "pending", raw: str = "") -> str:
     base = "inline-flex items-center px-2 py-0.5 rounded text-xs font-bold border"
-    if check:
-        return f'<span class="{base} bg-amber-100 text-amber-700 border-amber-200">⚠ {status}</span>'
-    mapping = {
-        "최종합격": f"{base} bg-green-100 text-green-700 border-green-200",
-        "배정완료": f"{base} bg-emerald-100 text-emerald-700 border-emerald-200",
-        "2차합격":  f"{base} bg-purple-100 text-purple-700 border-purple-200",
-        "1차합격":  f"{base} bg-blue-100 text-blue-700 border-blue-200",
-        "지원중":   f"{base} bg-gray-100 text-gray-500 border-gray-200",
-        "포기":     f"{base} bg-slate-100 text-slate-400 border-slate-200 line-through",
-        "불합격":   f"{base} bg-red-50 text-red-400 border-red-100 line-through",
-    }
-    cls = mapping.get(status, f"{base} bg-slate-50 text-slate-500 border-slate-200")
-    emoji = {"최종합격": "🎉 ", "배정완료": "🏫 ", "2차합격": "✅ ", "1차합격": "📋 "}.get(status, "")
-    return f'<span class="{cls}">{emoji}{status}</span>'
+    style = {
+        "final":    ("bg-green-100 text-green-700 border-green-200", "🎉 "),
+        "assigned": ("bg-emerald-100 text-emerald-700 border-emerald-200", "🏫 "),
+        "stage":    ("bg-blue-100 text-blue-700 border-blue-200", "📋 "),
+        "pending":  ("bg-gray-100 text-gray-500 border-gray-200", ""),
+        "fail":     ("bg-red-50 text-red-400 border-red-100 line-through", ""),
+        "giveup":   ("bg-slate-100 text-slate-400 border-slate-200 line-through", ""),
+        "check":    ("bg-amber-100 text-amber-700 border-amber-200", "⚠ "),
+    }.get(kind, ("bg-slate-50 text-slate-500 border-slate-200", ""))
+    cls, emoji = style
+    # 원문을 title로 남긴다 — 표시는 정규화하되 근거는 지우지 않는다.
+    tip = f' title="시트 원문: {raw}"' if raw and raw != status else ""
+    return f'<span class="{base} {cls}"{tip}>{emoji}{status}</span>'
+
+
+def section_summary(students: list) -> str:
+    """섹션 헤더 한 줄 요약 — 인쇄본에서 '뭘 더 해야 하나'가 바로 보이게."""
+    n = lambda *kinds: sum(1 for s in students if s.get("kind") in kinds)
+    parts = []
+    if n("final", "assigned"): parts.append(f'합격 {n("final", "assigned")}')
+    if n("stage"):             parts.append(f'진행 {n("stage")}')
+    if n("pending"):           parts.append(f'대기 {n("pending")}')
+    if n("fail", "giveup"):    parts.append(f'종료 {n("fail", "giveup")}')
+    check = sum(1 for s in students if s.get("kind") == "check" or s.get("needs_check"))
+    if check:                  parts.append(f'⚠ 확인 {check}')
+    return " · ".join(parts)
 
 
 def make_section(title: str, students: list) -> str:
+    summary = section_summary(students)
     if not students:
         rows_html = f'<tr><td colspan="6" class="text-center py-6 text-gray-300 text-xs">해당 없음</td></tr>'
     else:
@@ -199,6 +226,9 @@ def make_section(title: str, students: list) -> str:
             class_label = f"{s['class']}반"
             # 접수학교가 없으면 희망학교를 대신 보여주는 중이므로 그렇게 표시한다.
             hope_mark = "" if s.get("applied") else '<span class="ml-1 text-[10px] text-slate-400">(희망)</span>'
+            # 시트 입력이 어긋난 행은 배지 색을 바꾸지 않고 학교명 옆에만 표시한다 (인쇄 가독성).
+            if s.get("needs_check"):
+                hope_mark += '<span class="ml-1 text-[10px] text-amber-600 font-bold" title="입시_트래킹 데이터상태=확인필요">⚠</span>'
             early_badge = ""
             if s.get("early_grad"):
                 grade = s.get("grade") or "2"
@@ -211,7 +241,7 @@ def make_section(title: str, students: list) -> str:
                 <td class="text-center py-2 border-r border-gray-100 font-semibold text-gray-800">{s['name']}</td>
                 <td class="text-center py-2 border-r border-gray-100 text-xs {gender_cls}">{s['gender']}</td>
                 <td class="py-2 border-r border-gray-100 pl-2 font-medium text-gray-700">{s['school']}{hope_mark}{early_badge}</td>
-                <td class="text-center py-2">{make_badge(s['status'], s.get('check', False))}</td>
+                <td class="text-center py-2">{make_badge(s['status'], s.get('kind', 'pending'), s.get('raw', ''))}</td>
             </tr>"""
 
     return f"""
@@ -219,6 +249,7 @@ def make_section(title: str, students: list) -> str:
         <h3 class="text-center font-bold bg-slate-50 py-2.5 border-b border-gray-200 text-slate-700 text-sm">
             {title}
             <span class="ml-1 inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-200 text-slate-600">{len(students)}</span>
+            <div class="font-normal text-[10px] text-slate-400 mt-0.5">{summary}</div>
         </h3>
         <table class="w-full text-xs">
             <thead class="bg-slate-100 border-b border-gray-200 text-slate-500">
@@ -249,7 +280,7 @@ def generate_html(sections: list, title: str, filepath: str, year: str) -> str:
         content_html += make_section(sec_title, students)
         content_html += '<div class="w-4 shrink-0"></div>'
         total += len(students)
-        pass_cnt += sum(1 for s in students if s["status"] in ("최종합격", "배정완료"))
+        pass_cnt += sum(1 for s in students if s.get("kind") in ("final", "assigned"))
 
     pass_badge = f'<span class="text-green-600 font-bold ml-3">🎉 {pass_cnt}명 합격</span>' if pass_cnt else ""
 
