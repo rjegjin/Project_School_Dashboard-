@@ -40,6 +40,44 @@ LATE_TYPES  = ["자사고", "외고/국제고", "비평준화고", "기타/대�
 
 OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "..", "reports")
 
+# 입시_트래킹 시기 슬롯 (2026-07-07 재설계). 유형 → 그 학생이 속한 슬롯.
+SLOT_COLS = {
+    "영재고": ("영재고_접수", "영재고_결과"),
+    "전기":   ("전기_접수학교", "전기_결과"),
+    "후기":   ("후기_접수학교", "후기_결과"),
+}
+TYPE_SLOT = {"영재고": "영재고"}
+TYPE_SLOT.update({t: "전기" for t in ["과학고", "예술계고", "특성화고"]})
+
+# sync_type_to_tracking.RESULT_CODES 와 1:1. 여기 없는 값은 비표준 → ⚠ 확인필요
+RESULT_LABEL = {
+    "1차합": "1차합격", "2차합": "2차합격", "최종합": "최종합격",
+    "1차불": "불합격", "2차불": "불합격", "최종불": "불합격", "포기": "포기",
+}
+
+
+def result_status(raw: str) -> tuple:
+    """결과 코드 → (표시 상태, 확인필요 여부)"""
+    v = (raw or "").strip()
+    if not v:
+        return "지원중", False
+    if v in RESULT_LABEL:
+        return RESULT_LABEL[v], False
+    return v, True  # 비표준 코드는 고쳐 읽지 않고 그대로 띄우고 확인을 요청한다
+
+
+def pick_slot(hope_type: str, slots: dict) -> str:
+    """어느 시기 슬롯을 이 리포트의 근거로 쓸지 고른다.
+
+    데이터가 있는 가장 늦은 슬롯이 현재 진행 단계다(sync_type_to_tracking.data_status와 동일 규칙).
+    아무 슬롯도 안 찼으면 희망유형이 속한 슬롯 — 아직 접수 전이라는 뜻이다.
+    """
+    for slot in ("후기", "전기", "영재고"):
+        school, result = slots.get(slot, ("", ""))
+        if school or result:
+            return slot
+    return TYPE_SLOT.get(hope_type, "후기")
+
 
 # ==========================================
 # 데이터 수집
@@ -66,66 +104,64 @@ def fetch_from_tracking(year: str):
 
     def col(*names):
         for name in names:
-            try:
+            if name in header:
                 return header.index(name)
-            except ValueError:
-                continue
         return None
 
-    c_cls    = col("반")      or 0
-    c_num    = col("번호")    or 1
-    c_name   = col("이름", "성명") or 2
-    c_gender = col("성별")    or 3
-    # 컬러리포트는 진행/희망 현황 보고서이므로 희망값을 우선한다.
-    # 접수유형/최종유형은 실제 접수·확정값을 채운 뒤 별도 기준 보고서에서 사용한다.
-    c_type   = col("희망유형", "최종유형", "유형")
-    c_school = col("희망학교", "최종학교", "지원학교")
-    c_final  = col("최종")
-    c_grade  = col("학년")
-    c_early  = col("조기졸업여부")
-    c_data_status = col("데이터상태")
+    idx = {}
+    for name in ["학년", "반", "번호", "조기졸업여부", "데이터상태", "최종배정학교"] + \
+                [c for pair in SLOT_COLS.values() for c in pair]:
+        idx[name] = col(name)
+    idx["성명"] = col("성명", "이름")
+    idx["성별"] = col("성별")
+    idx["희망유형"] = col("희망유형", "최종유형", "유형")
+    idx["희망학교"] = col("희망학교_표준명", "희망학교", "지원학교")
 
-    if c_type is None:
-        print("❌ '희망유형', '최종유형', '유형' 컬럼을 찾을 수 없습니다.")
+    missing = [k for k in ("성명", "희망유형") if idx[k] is None]
+    if missing:
+        print(f"❌ 필수 컬럼 없음: {missing} / 실제 헤더: {header}")
         return []
+    stale = [k for k in SLOT_COLS["영재고"] if idx[k] is None]
+    if stale:
+        print(f"⚠️ 시기 슬롯 컬럼 없음({stale}) — 접수·결과 없이 희망만 표시됩니다.")
 
-    def get(r, idx):
-        return r[idx].strip() if idx is not None and idx < len(r) else ""
-
-    # 최종 값 → 워터폴 상태 정규화
-    def parse_status(val):
-        v = val.strip().lower()
-        if "최종합격" in v or (("합격" in v) and "불합" not in v and "1차" not in v and "2차" not in v):
-            return "최종합격"
-        elif "2차" in v and "합격" in v:
-            return "2차합격"
-        elif "1차" in v and "합격" in v:
-            return "1차합격"
-        elif "불합" in v or "fail" in v:
-            return "불합격"
-        elif v:
-            return val.strip()  # 기타 텍스트 그대로
-        return "지원중"
+    def get(r, key):
+        i = idx.get(key)
+        return r[i].strip() if i is not None and i < len(r) else ""
 
     students = []
     for r in rows[1:]:
-        if len(r) < 3 or not get(r, c_name):
+        name = get(r, "성명")
+        if not name:
             continue
-        type_val = get(r, c_type)
-        if not type_val:
+        hope_type = get(r, "희망유형")
+        slots = {s: (get(r, sc), get(r, rc)) for s, (sc, rc) in SLOT_COLS.items()}
+        if not hope_type and not any(any(v) for v in slots.values()):
             continue
 
+        slot = pick_slot(hope_type, slots)
+        school, result = slots[slot]
+        status, check = result_status(result)
+
+        # 최종배정학교는 진학부 확정값이라 결과 코드보다 우선한다.
+        assigned = get(r, "최종배정학교")
+        if assigned:
+            school, status, check = assigned, "배정완료", False
+        if not check and "확인필요" in get(r, "데이터상태"):
+            check = True
+
         students.append({
-            "class":  get(r, c_cls),
-            "num":    get(r, c_num),
-            "name":   get(r, c_name),
-            "gender": get(r, c_gender),
-            "type":   type_val,
-            "school": get(r, c_school) or type_val,
-            "status": parse_status(get(r, c_final)),
-            "grade": get(r, c_grade),
-            "early_grad": get(r, c_early).upper() == "O",
-            "data_status": get(r, c_data_status),
+            "class":  get(r, "반"),
+            "num":    get(r, "번호"),
+            "name":   name,
+            "gender": get(r, "성별"),
+            "type":   hope_type,
+            "school": school or get(r, "희망학교") or hope_type,
+            "status": status,
+            "check":  check,
+            "applied": bool(school),
+            "grade": get(r, "학년"),
+            "early_grad": get(r, "조기졸업여부").upper() in ("O", "○", "예", "1", "TRUE"),
         })
 
     print(f"  → {len(students)}명 로드 완료")
@@ -135,19 +171,21 @@ def fetch_from_tracking(year: str):
 # ==========================================
 # HTML 생성
 # ==========================================
-def make_badge(status: str, data_status: str = "") -> str:
+def make_badge(status: str, check: bool = False) -> str:
     base = "inline-flex items-center px-2 py-0.5 rounded text-xs font-bold border"
-    if "불일치" in data_status:
-        return f'<span class="{base} bg-amber-100 text-amber-700 border-amber-200">⚠ 확인필요</span>'
+    if check:
+        return f'<span class="{base} bg-amber-100 text-amber-700 border-amber-200">⚠ {status}</span>'
     mapping = {
         "최종합격": f"{base} bg-green-100 text-green-700 border-green-200",
+        "배정완료": f"{base} bg-emerald-100 text-emerald-700 border-emerald-200",
         "2차합격":  f"{base} bg-purple-100 text-purple-700 border-purple-200",
         "1차합격":  f"{base} bg-blue-100 text-blue-700 border-blue-200",
         "지원중":   f"{base} bg-gray-100 text-gray-500 border-gray-200",
+        "포기":     f"{base} bg-slate-100 text-slate-400 border-slate-200 line-through",
         "불합격":   f"{base} bg-red-50 text-red-400 border-red-100 line-through",
     }
     cls = mapping.get(status, f"{base} bg-slate-50 text-slate-500 border-slate-200")
-    emoji = {"최종합격": "🎉 ", "2차합격": "✅ ", "1차합격": "📋 "}.get(status, "")
+    emoji = {"최종합격": "🎉 ", "배정완료": "🏫 ", "2차합격": "✅ ", "1차합격": "📋 "}.get(status, "")
     return f'<span class="{cls}">{emoji}{status}</span>'
 
 
@@ -159,6 +197,8 @@ def make_section(title: str, students: list) -> str:
         for i, s in enumerate(students):
             gender_cls = "text-blue-500" if s["gender"] == "남" else "text-red-400"
             class_label = f"{s['class']}반"
+            # 접수학교가 없으면 희망학교를 대신 보여주는 중이므로 그렇게 표시한다.
+            hope_mark = "" if s.get("applied") else '<span class="ml-1 text-[10px] text-slate-400">(희망)</span>'
             early_badge = ""
             if s.get("early_grad"):
                 grade = s.get("grade") or "2"
@@ -170,8 +210,8 @@ def make_section(title: str, students: list) -> str:
                 <td class="text-center py-2 border-r border-gray-100 text-gray-600">{class_label}</td>
                 <td class="text-center py-2 border-r border-gray-100 font-semibold text-gray-800">{s['name']}</td>
                 <td class="text-center py-2 border-r border-gray-100 text-xs {gender_cls}">{s['gender']}</td>
-                <td class="py-2 border-r border-gray-100 pl-2 font-medium text-gray-700">{s['school']}{early_badge}</td>
-                <td class="text-center py-2">{make_badge(s['status'], s.get('data_status', ''))}</td>
+                <td class="py-2 border-r border-gray-100 pl-2 font-medium text-gray-700">{s['school']}{hope_mark}{early_badge}</td>
+                <td class="text-center py-2">{make_badge(s['status'], s.get('check', False))}</td>
             </tr>"""
 
     return f"""
@@ -209,7 +249,7 @@ def generate_html(sections: list, title: str, filepath: str, year: str) -> str:
         content_html += make_section(sec_title, students)
         content_html += '<div class="w-4 shrink-0"></div>'
         total += len(students)
-        pass_cnt += sum(1 for s in students if s["status"] == "최종합격")
+        pass_cnt += sum(1 for s in students if s["status"] in ("최종합격", "배정완료"))
 
     pass_badge = f'<span class="text-green-600 font-bold ml-3">🎉 {pass_cnt}명 합격</span>' if pass_cnt else ""
 
@@ -245,6 +285,7 @@ def generate_html(sections: list, title: str, filepath: str, year: str) -> str:
                     <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-purple-400"></span>2차합격</span>
                     <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-green-500"></span>최종합격</span>
                     <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-red-300"></span>불합격</span>
+                    <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400"></span>확인필요</span>
                 </div>
             </div>
             <div class="text-right">
