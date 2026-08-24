@@ -184,7 +184,7 @@ def load_class_sources(ss) -> list[SourceStudent]:
 
     # ponytail: 14개 시트 개별 read가 분당 쿼터를 치던 원인 — 1회 batch로 통합
     # ponytail: 80행 상한 (범위 확장 필요시 A1:AB{MAX_ROWS} 수정)
-    response = ss.values_batch_get(ranges=[f"'{t}'!A1:AB80" for t in class_titles])
+    response = ss.values_batch_get(ranges=[f"'{t}'!A1:AC80" for t in class_titles])
     students: list[SourceStudent] = []
     for title, value_range in zip(class_titles, response["valueRanges"]):
         rows = value_range.get("values", [])

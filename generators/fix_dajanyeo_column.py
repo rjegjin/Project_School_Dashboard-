@@ -63,7 +63,7 @@ def main():
     c_dj, c_detail, c_name = schema.COLS["다자녀(3인+)"], schema.COLS["특이사항세부"], schema.COLS["성명"]
 
     titles = sorted(w.title for w in ss.worksheets() if w.title.isdigit() and len(w.title) == 3)
-    resp = ss.values_batch_get(ranges=[f"'{t}'!A1:AB100" for t in titles])
+    resp = ss.values_batch_get(ranges=[f"'{t}'!A1:AC100" for t in titles])
 
     os.makedirs(BACKUP_DIR, exist_ok=True)
     bpath = os.path.join(BACKUP_DIR, f"dajanyeo_{datetime.now():%Y%m%d_%H%M%S}.csv")

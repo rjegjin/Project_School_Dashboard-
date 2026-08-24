@@ -44,7 +44,7 @@ COL_INTL    = COLS["외고/국제고"]
 COL_ILBAN   = COLS["일반고"]
 COL_ETC     = COLS["기타/대안"]
 # 폼 자유서술 전용 열. 예전에는 다자녀 열과 인덱스가 겹쳐 덮어썼다 (2026-08 수정)
-COL_SPECIAL_NOTE = COLS["특이사항세부"]
+COL_SPECIAL_NOTE = COLS["비고"]
 
 # 데이터 행 시작 (헤더 2행 이후)
 DATA_START_ROW = 2  # 0-based index

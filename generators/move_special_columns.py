@@ -41,7 +41,7 @@ def main():
 
     sheets = {w.title: w for w in ss.worksheets() if w.title.isdigit() and len(w.title) == 3}
     titles = sorted(sheets)
-    resp = ss.values_batch_get(ranges=[f"'{t}'!A1:AA2" for t in titles])
+    resp = ss.values_batch_get(ranges=[f"'{t}'!A1:AC2" for t in titles])
 
     todo, done = [], []
     for t, vr in zip(titles, resp["valueRanges"]):
@@ -72,7 +72,7 @@ def main():
     } for t in todo]})
 
     # 이동 후 헤더 재검증 — 어긋나면 즉시 알린다
-    resp = ss.values_batch_get(ranges=[f"'{t}'!A1:AA2" for t in todo])
+    resp = ss.values_batch_get(ranges=[f"'{t}'!A1:AC2" for t in todo])
     bad = {t: schema.verify(vr.get("values", []))
            for t, vr in zip(todo, resp["valueRanges"]) if schema.verify(vr.get("values", []))}
     if bad:

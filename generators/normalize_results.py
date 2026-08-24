@@ -84,7 +84,7 @@ def main():
 
     sheets = {w.title: w for w in ss.worksheets() if w.title.isdigit() and len(w.title) == 3}
     titles = sorted(sheets)
-    resp = ss.values_batch_get(ranges=[f"'{t}'!A1:AA100" for t in titles])
+    resp = ss.values_batch_get(ranges=[f"'{t}'!A1:AC100" for t in titles])
 
     # 1) 원본 백업
     os.makedirs(BACKUP_DIR, exist_ok=True)

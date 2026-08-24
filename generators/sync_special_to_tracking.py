@@ -72,7 +72,7 @@ def main():
         print(f"  → 전체 {total_students}명 중 특별전형 해당 {total_special}명")
     else:
         # ponytail: 80행 상한 (범위 확장 필요시 A1:AB{MAX_ROWS} 수정)
-        response = ss.values_batch_get(ranges=[f"'{t}'!A1:AB80" for t in class_titles])
+        response = ss.values_batch_get(ranges=[f"'{t}'!A1:AC80" for t in class_titles])
 
         for title, value_range in zip(class_titles, response["valueRanges"]):
             rows = value_range.get("values", [])
