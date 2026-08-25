@@ -78,11 +78,6 @@ SERVICE_KEY = str(WORKSPACE_ROOT / ".secrets/service_key.json")
 SPREADSHEET_ID_2026 = "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0"
 
 
-# 결과 판정은 generators/generate_table 하나만 쓴다 (규칙이 두 벌이 되면 어긋난다)
-sys.path.insert(0, str(GENERATORS_DIR))
-from generate_table import result_status as _result_status  # noqa: E402
-
-
 def log(msg: str):
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] {msg}"
@@ -244,7 +239,6 @@ def build_progress_rows(tracking_rows: list[list[str]]) -> list[list[str]]:
     c_gifted_result = _col(header, "영재고_결과")
     c_early_school = _col(header, "전기_접수학교")
     c_late_school = _col(header, "후기_접수학교")
-    c_gifted_result = _col(header, "영재고_결과")
     c_early_result = _col(header, "전기_결과")
     c_late_result = _col(header, "후기_결과")
     c_final_assign = _col(header, "최종배정학교")
@@ -300,100 +294,17 @@ def update_progress_sheet(ss, worksheets: dict[str, object], progress_rows: list
     progress.update(values=progress_rows, range_name="A1")
 
 
-def dashboard_students_from_rows(tracking_rows: list[list[str]]) -> list[dict[str, str]]:
-    """입시_트래킹에서 대시보드용 학생 데이터 추출 (slot-based schema).
+def generate_dashboard_reports(students: list[dict], year: str = "2026") -> int:
+    """카드 대시보드 3종. students는 generate_dashboard.fetch_from_tracking 결과다.
 
-    type: 희망유형 우선, 미존재 시 유형(legacy) fallback
-    school: cascade 최종배정학교 > 후기_접수학교 > 전기_접수학교 > 영재고_접수 > 희망학교 > 지원학교
-    applied: 접수 계열 컬럼에서 나왔으면 True (희망학교로 떨어졌으면 False)
-    result: 시기 슬롯 결과를 generate_table.result_status로 판정 (합격/불합격/"")
+    예전에는 이 파일이 트래킹 행을 직접 학생으로 변환했다. 그 변환기는 옛 결과
+    코드("최종합")를 부분일치로 찾고 영재고_결과를 보지 않아 합격자를 전원
+    놓쳤고, 학생당 한 장만 만들어 영재고 불합격 후 전기고에 접수한 학생의
+    두 번째 카드가 사라졌다. 수집·판정은 generate_table 하나만 쓴다.
     """
-    if not tracking_rows:
-        return []
-
-    header = tracking_rows[0]
-    c_cls = _col(header, "반", default=0)
-    c_num = _col(header, "번호", default=1)
-    c_name = _col(header, "이름", "성명", default=2)
-    c_gender = _col(header, "성별", default=3)
-    c_hope_type = _col(header, "희망유형")
-    c_legacy_type = _col(header, "유형")
-    c_gifted_school = _col(header, "영재고_접수")
-    c_early_school = _col(header, "전기_접수학교")
-    c_late_school = _col(header, "후기_접수학교")
-    c_early_result = _col(header, "전기_결과")
-    c_late_result = _col(header, "후기_결과")
-    c_final_assign = _col(header, "최종배정학교")
-    c_hope_school = _col(header, "희망학교")
-    c_legacy_school = _col(header, "지원학교")
-    c_grade = _col(header, "학년")
-    c_early = _col(header, "조기졸업여부")
-
-    students = []
-    for row in tracking_rows[1:]:
-        if not _get(row, c_name):
-            continue
-
-        # Type: 희망유형 > 유형(legacy)
-        type_val = _get(row, c_hope_type) or _get(row, c_legacy_type)
-        if not type_val:
-            continue
-
-        # School cascade: 최종배정 > 후기 > 전기 > 영재고 > 희망 > 지원
-        # 앞 넷 중 하나가 있으면 실제 접수, 희망학교로 떨어졌으면 아직 접수 전이다.
-        applied_school = (
-            _get(row, c_final_assign)
-            or _get(row, c_late_school)
-            or _get(row, c_early_school)
-            or _get(row, c_gifted_school)
-        )
-        school_val = (
-            applied_school
-            or _get(row, c_hope_school)
-            or _get(row, c_legacy_school)
-            or type_val
-        )
-
-        # Result: 가장 늦은 슬롯의 결과로 판정한다.
-        #   · 옛 코드는 "최종합" 부분일치라 새 코드 "최종 합격"에 걸리지 않았고,
-        #     영재고_결과는 보지도 않아 합격자가 전원 0으로 잡히고 있었다 (2026-08).
-        #   · 판정 규칙은 generate_table 하나만 쓴다 — 여기 복사하면 또 어긋난다.
-        result = ""
-        if _get(row, c_final_assign):
-            result = "합격"
-        else:
-            for col in (c_late_result, c_early_result, c_gifted_result):
-                raw = _get(row, col) if col is not None else ""
-                if not raw:
-                    continue
-                _label, kind = _result_status(raw)
-                if kind in ("final", "assigned"):
-                    result = "합격"
-                elif kind in ("fail", "giveup"):
-                    result = "불합격"
-                break   # 가장 늦은 슬롯이 현재 상태다
-
-        students.append({
-            "class": _get(row, c_cls),
-            "num": _get(row, c_num),
-            "name": _get(row, c_name),
-            "gender": _get(row, c_gender),
-            "type": type_val,
-            "school": school_val,
-            "result": result,
-            "applied": bool(applied_school),
-            "grade": _get(row, c_grade),
-            "early_grad": _get(row, c_early).upper() == "O",
-        })
-
-    return students
-
-
-def generate_dashboard_reports(tracking_rows: list[list[str]], year: str = "2026") -> int:
     sys.path.insert(0, str(GENERATORS_DIR))
     import generate_dashboard
 
-    students = dashboard_students_from_rows(tracking_rows)
     if not students:
         return 0
 
@@ -815,7 +726,11 @@ def main():
         log("  ⚠ 입시_트래킹 데이터 없음 — HTML 생성 생략")
     else:
         try:
-            html_count = generate_dashboard_reports(tracking_rows, "2026")
+            sys.path.insert(0, str(GENERATORS_DIR))
+            import generate_dashboard
+            # 2단계에서 이미 동기화했으므로 여기서는 읽기만 한다.
+            dash_students = generate_dashboard.fetch_from_tracking("2026")
+            html_count = generate_dashboard_reports(dash_students, "2026")
             log(f"  ✅ reports/ HTML {html_count}개 갱신 완료")
             if open_report_page():
                 report_opened = True
