@@ -74,7 +74,9 @@ def fetch_from_tracking(year: str):
         students.append({
             "class": st["class"], "num": st["num"], "name": st["name"],
             "gender": st["gender"], "type": st["type"],
-            "school": st["school"] or st["type"],
+            # 표시 이름은 컬러리포트와 같은 규칙을 쓴다. 안 그러면 같은 학생이
+            # 카드에서는 "대구과학고등학고"(시트 오타), 표에서는 "대구과학고"가 된다.
+            "school": generate_table.display_school(st["school"]) or st["type"],
             "result": ("합격" if kind in ("final", "assigned")
                        else "불합격" if kind in ("fail", "giveup") else ""),
             "applied": st.get("applied", False),
