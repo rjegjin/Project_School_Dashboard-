@@ -57,91 +57,32 @@ OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "..", "reports")
 # 데이터 수집
 # ==========================================
 def fetch_from_tracking(year: str):
-    """입시_트래킹 시트에서 전체 학생 데이터 로드"""
-    ss_id = SPREADSHEET_IDS.get(year)
-    if not ss_id:
-        print(f"❌ 지원하지 않는 연도: {year}  (사용 가능: {', '.join(SPREADSHEET_IDS)})")
-        sys.exit(1)
+    """입시_트래킹 → 카드 대시보드용 학생 목록.
 
-    print(f"🔄 {year} 스프레드시트 연결 중...")
-    creds = Credentials.from_service_account_file(KEY_FILE, scopes=SCOPES)
-    gc = gspread.authorize(creds)
-    ss = gc.open_by_key(ss_id)
+    옛 구조(`최종유형`·`최종학교`·`최종` 컬럼)를 읽고 있었는데 2026-07 시기 슬롯
+    재설계로 그 컬럼들이 사라졌다. 컬럼을 못 찾아 결과가 전원 공백이 되어
+    합격자가 한 명도 표시되지 않았다 (2026-08).
 
-    sht = ss.worksheet("입시_트래킹")
-    rows = sht.get_all_values()
-    if not rows:
-        print("❌ 입시_트래킹 시트가 비어 있습니다.")
-        return []
-
-    header = rows[0]
-
-    # 필수 컬럼 인덱스
-    def col(*names):
-        for name in names:
-            try:
-                return header.index(name)
-            except ValueError:
-                continue
-        return None
-
-    c_cls    = col("반")      or 0
-    c_num    = col("번호")    or 1
-    c_name   = col("이름", "성명") or 2
-    c_gender = col("성별")    or 3
-    c_type   = col("최종유형", "유형")
-    c_school = col("최종학교", "지원학교")
-    c_final  = col("최종")
-    c_grade  = col("학년")
-    c_early  = col("조기졸업여부")
-
-    if c_type is None:
-        print("❌ '최종유형' 또는 '유형' 컬럼을 찾을 수 없습니다.")
-        return []
+    수집과 판정은 generate_table 하나만 쓴다. 여기서 다시 구현하면 두 화면의
+    숫자가 갈린다 — 카드는 result(합격/불합격/공백)만 필요하므로 얇게 덮어쓴다.
+    """
+    import generate_table
 
     students = []
-    for r in rows[1:]:
-        if len(r) < 3 or not r[c_name].strip():
-            continue
-
-        def get(idx):
-            return r[idx].strip() if idx is not None and idx < len(r) else ""
-
-        type_val   = get(c_type)
-        school_val = get(c_school)
-        final_val  = get(c_final)
-        grade_val  = get(c_grade)
-        early_grad = get(c_early).upper() == "O"
-
-        if not type_val:
-            continue  # 유형 없는 학생 제외
-
-        # 최종 결과 정규화
-        result = ""
-        if final_val.lower() in ["합격", "pass", "o", "○", "yes", "v"]:
-            result = "합격"
-        elif final_val.lower() in ["불합격", "fail", "x", "no"]:
-            result = "불합격"
-
+    for st in generate_table.fetch_from_tracking(year):
+        kind = st.get("kind", "pending")
         students.append({
-            "class":  get(c_cls),
-            "num":    get(c_num),
-            "name":   get(c_name),
-            "gender": get(c_gender),
-            "type":   type_val,
-            "school": school_val or type_val,
-            "result": result,
-            "grade": grade_val,
-            "early_grad": early_grad,
+            "class": st["class"], "num": st["num"], "name": st["name"],
+            "gender": st["gender"], "type": st["type"],
+            "school": st["school"] or st["type"],
+            "result": ("합격" if kind in ("final", "assigned")
+                       else "불합격" if kind in ("fail", "giveup") else ""),
+            "grade": st.get("grade", ""),
+            "early_grad": st.get("early_grad", False),
         })
-
-    print(f"  → {len(students)}명 로드 완료")
     return students
 
 
-# ==========================================
-# HTML 생성
-# ==========================================
 def _type_badge(type_val: str) -> str:
     bg, text = TYPE_COLOR.get(type_val, ("bg-gray-100", "text-gray-600"))
     return f'<span class="px-2 py-0.5 rounded text-xs font-semibold {bg} {text}">{type_val}</span>'

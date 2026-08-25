@@ -78,6 +78,11 @@ SERVICE_KEY = str(WORKSPACE_ROOT / ".secrets/service_key.json")
 SPREADSHEET_ID_2026 = "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0"
 
 
+# 결과 판정은 generators/generate_table 하나만 쓴다 (규칙이 두 벌이 되면 어긋난다)
+sys.path.insert(0, str(GENERATORS_DIR))
+from generate_table import result_status as _result_status  # noqa: E402
+
+
 def log(msg: str):
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] {msg}"
@@ -239,6 +244,7 @@ def build_progress_rows(tracking_rows: list[list[str]]) -> list[list[str]]:
     c_gifted_result = _col(header, "영재고_결과")
     c_early_school = _col(header, "전기_접수학교")
     c_late_school = _col(header, "후기_접수학교")
+    c_gifted_result = _col(header, "영재고_결과")
     c_early_result = _col(header, "전기_결과")
     c_late_result = _col(header, "후기_결과")
     c_final_assign = _col(header, "최종배정학교")
@@ -299,7 +305,7 @@ def dashboard_students_from_rows(tracking_rows: list[list[str]]) -> list[dict[st
 
     type: 희망유형 우선, 미존재 시 유형(legacy) fallback
     school: cascade 최종배정학교 > 후기_접수학교 > 전기_접수학교 > 영재고_접수 > 희망학교 > 지원학교
-    result: 최종배정학교 nonempty 또는 slot 결과 중 "최종합" 있으면 "합격"
+    result: 시기 슬롯 결과를 generate_table.result_status로 판정 (합격/불합격/"")
     """
     if not tracking_rows:
         return []
@@ -343,15 +349,24 @@ def dashboard_students_from_rows(tracking_rows: list[list[str]]) -> list[dict[st
             or type_val
         )
 
-        # Result: 최종배정 또는 slot 결과에 "최종합" 있으면 "합격"
+        # Result: 가장 늦은 슬롯의 결과로 판정한다.
+        #   · 옛 코드는 "최종합" 부분일치라 새 코드 "최종 합격"에 걸리지 않았고,
+        #     영재고_결과는 보지도 않아 합격자가 전원 0으로 잡히고 있었다 (2026-08).
+        #   · 판정 규칙은 generate_table 하나만 쓴다 — 여기 복사하면 또 어긋난다.
         result = ""
         if _get(row, c_final_assign):
             result = "합격"
         else:
-            for col in [c_early_result, c_late_result]:
-                if col is not None and "최종합" in _get(row, col):
+            for col in (c_late_result, c_early_result, c_gifted_result):
+                raw = _get(row, col) if col is not None else ""
+                if not raw:
+                    continue
+                _label, kind = _result_status(raw)
+                if kind in ("final", "assigned"):
                     result = "합격"
-                    break
+                elif kind in ("fail", "giveup"):
+                    result = "불합격"
+                break   # 가장 늦은 슬롯이 현재 상태다
 
         students.append({
             "class": _get(row, c_cls),
