@@ -18,6 +18,8 @@ from datetime import datetime
 import gspread
 from google.oauth2.service_account import Credentials
 
+from school_types import normalize_school
+
 KEY_FILE = "/home/rjegj/projects/.secrets/service_key.json"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 SPREADSHEET_IDS = {
@@ -35,10 +37,12 @@ BACKUP_DIR = os.path.join(os.path.dirname(__file__), "..", "backups")
 
 
 def school_key(name: str) -> str:
-    """표기 흔들림 흡수 — '대구과학고' = '대구과학고등학교' = '대구과학고등학고'."""
-    s = re.sub(r"\s+", "", name or "")
-    s = re.sub(r"(등학교|등학고|고등학교|학교)$", "", s)
-    return s.replace("고등", "").rstrip("고") or s
+    """표기 흔들림 흡수 — 공용 normalize_school 하나만 쓴다.
+
+    자체 규칙을 따로 두니 '한과영'과 '한국과학영재학교'가 다른 학교가 됐다.
+    판단 불가(복수 기재·플레이스홀더)는 ""를 돌려주고, 빈 키는 매칭에서 제외한다.
+    """
+    return normalize_school(name)
 
 
 def normalize(raw: str) -> str:
@@ -102,7 +106,8 @@ def main():
     print(f"💾 백업: {bpath} ({len(entries)}건)")
 
     # 2) 학교별 최종 합격자 존재 여부 (같은 학교 전형이 끝났다는 신호)
-    done = {school_key(e[4]) for e in entries if e[4] and normalize(e[5]) == "최종 합격"}
+    done = {k for e in entries if e[4] and normalize(e[5]) == "최종 합격"
+            for k in [school_key(e[4])] if k}
     print(f"🏁 최종 합격자가 나온 학교: {sorted(done) or '없음'}")
 
     # 3) 변경 후보
