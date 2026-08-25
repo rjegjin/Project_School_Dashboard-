@@ -8,11 +8,12 @@
   reports/후기고_컬러리포트.html  — 자사고/외고·국제고/비평준화고/기타
 
 실행:
-  python generate_table.py         # 2026 기본
+  python generate_table.py            # 2026 기본 (반별 시트 동기화 후 생성)
   python generate_table.py 2026
-  python generate_table.py 2025
+  python generate_table.py 2026 --no-sync   # 동기화 건너뛰고 현재 트래킹으로만
 """
 
+import subprocess
 import sys
 import os
 import re
@@ -123,7 +124,7 @@ tbody tr:hover{background:var(--line2)}
 th.num,td.num{width:26px;text-align:center;color:var(--ink3);
   font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
 th.ban,td.ban{width:52px;text-align:center;color:var(--ink2);white-space:nowrap}
-th.nm,td.nm{width:58px;text-align:center;font-weight:600}
+th.nm,td.nm{width:62px;text-align:center;font-weight:600;white-space:nowrap}
 th.g,td.g{width:28px;text-align:center;font-size:11px}
 .g-m{color:var(--stage)} .g-f{color:var(--fail)}
 td.sch{padding-left:8px;color:var(--ink);word-break:keep-all}
@@ -481,8 +482,29 @@ def generate_html(sections: list, title: str, filepath: str, year: str) -> str:
 # ==========================================
 # 실행
 # ==========================================
+def sync_tracking(year: str) -> None:
+    """반별 시트 → 입시_트래킹을 먼저 맞춘다.
+
+    리포트는 입시_트래킹만 읽는다. 이걸 안 돌리면 시트를 고쳐도 반영되지 않아
+    "왜 아직 희망으로 나오지" 하게 된다 (2026-08 302!17 오승우).
+    """
+    cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                        "sync_type_to_tracking.py"),
+           year, "--apply-schema", "--no-legacy-fill"]
+    print("🔄 입시_트래킹 동기화 중...")
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    tail = [ln for ln in r.stdout.splitlines() if "업데이트:" in ln or "충돌" in ln]
+    print("\n".join("  " + ln.strip() for ln in tail) or "  (변경 없음)")
+    if r.returncode != 0:
+        # 동기화가 깨져도 리포트는 낸다 — 다만 오래된 데이터임을 분명히 알린다.
+        print(f"⚠️ 동기화 실패 (exit {r.returncode}) — 아래 리포트는 이전 데이터일 수 있습니다.")
+        print((r.stderr or r.stdout).strip()[-600:])
+
+
 def main():
     year = sys.argv[1] if len(sys.argv) > 1 else "2026"
+    if "--no-sync" not in sys.argv:
+        sync_tracking(year)
     students = fetch_from_tracking(year)
     if not students:
         print("⚠️ 데이터 없음.")
