@@ -170,6 +170,19 @@ def detect_slots(row: list[str]) -> dict[str, dict]:
             if slot != "영재고" and not classify_school(first):
                 flags.append("유형미분류")
         slots[slot] = {"school": school, "result": result, "flags": flags}
+
+    # 같은 학교가 두 슬롯에 들어가 있으면 합격자가 두 번 세어진다. 한쪽은
+    # 옮겨 적다 남은 값일 가능성이 크다 (2026-08 310!4 권나율: 대구과학고가
+    # 영재고·전기 양쪽에). 지우지는 않고 확인 대상으로 올린다.
+    seen: dict[str, str] = {}
+    for slot in SLOT_ORDER:
+        key = normalize_school(slots[slot]["school"])
+        if not key:
+            continue
+        if key in seen:
+            slots[slot]["flags"].append(f"학교중복({seen[key]}슬롯과 같음)")
+        else:
+            seen[key] = slot
     return slots
 
 

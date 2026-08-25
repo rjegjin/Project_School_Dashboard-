@@ -474,8 +474,20 @@ def snapshot_from_rows(
     # 배정확정은 진학부가 입력하는 최종배정학교만 인정 — 희망값 fallback 금지
     school_col = _col(header, "최종배정학교")
 
+    # 시기 슬롯 — 접수·합불은 여기에만 있다. 희망유형만 세면 "확정 0명"이 계속 나온다.
+    from generate_table import result_status, display_school
+
+    slots = [(_col(header, sc), _col(header, rc)) for sc, rc in
+             (("후기_접수학교", "후기_결과"), ("전기_접수학교", "전기_결과"),
+              ("영재고_접수", "영재고_결과"))]
+    name_col = _col(header, "성명", "이름", default=2)
+    cls_col = _col(header, "반", default=0)
+
     type_counts: dict[str, int] = {}
     decided = 0
+    applied = 0
+    passed: list[str] = []
+    failed = 0
     for row in data_rows:
         if type_col is not None:
             t = _get(row, type_col)
@@ -483,6 +495,24 @@ def snapshot_from_rows(
                 type_counts[t] = type_counts.get(t, 0) + 1
         if school_col is not None and _get(row, school_col):
             decided += 1
+
+        # 접수한 전형마다 센다 — 영재고 떨어지고 전기고에 낸 학생은 두 건이다.
+        for sc, rc in slots:
+            school = _get(row, sc) if sc is not None else ""
+            raw = _get(row, rc) if rc is not None else ""
+            if not school and not raw:
+                continue
+            if school:
+                applied += 1
+            _label, kind = result_status(raw)
+            if kind in ("final", "assigned"):
+                cls_raw = _get(row, cls_col)
+                passed.append((int(cls_raw) if cls_raw.isdigit() else 99,
+                               _get(row, name_col),
+                               f"{cls_raw}반 {_get(row, name_col)} "
+                               f"{display_school(school) if school else ''}".strip()))
+            elif kind in ("fail", "giveup"):
+                failed += 1
 
     special_counts: dict[str, int] = {}
     if special_rows:
@@ -497,6 +527,10 @@ def snapshot_from_rows(
     return {
         "total": len(data_rows),
         "decided": decided,
+        "applied": applied,
+        "no_hope": len(data_rows) - sum(type_counts.values()),
+        "passed": [line for _c, _n, line in sorted(passed)],
+        "failed": failed,
         "types": type_counts,
         "special": special_counts,
         "hash": hashlib.md5(str(tracking_rows).encode()).hexdigest(),
@@ -602,6 +636,18 @@ def detect_changes(old: dict, new: dict) -> list[str]:
     if new_decided != old_decided:
         changes.append(f"배정 확정: {old_decided} → {new_decided} ({new_decided - old_decided:+d}명)")
 
+    old_pass = set(old.get("passed", []))
+    new_pass = set(new.get("passed", []))
+    for who in sorted(new_pass - old_pass):
+        changes.append(f"🎉 합격: {who}")
+    for who in sorted(old_pass - new_pass):
+        changes.append(f"↩ 합격 취소·정정: {who}")
+
+    old_applied = old.get("applied", 0)
+    new_applied = new.get("applied", 0)
+    if new_applied != old_applied:
+        changes.append(f"실제 접수: {old_applied} → {new_applied} ({new_applied - old_applied:+d}건)")
+
     old_types = old.get("types", {})
     new_types = new.get("types", {})
     all_types = set(old_types) | set(new_types)
@@ -635,10 +681,27 @@ def format_summary(snap: dict, changes: list[str]) -> str:
     if changes:
         change_block = "\n\n📌 <b>변경 사항</b>\n" + "\n".join(f"  {c}" for c in changes)
 
+    applied = snap.get("applied", 0)
+    no_hope = snap.get("no_hope", 0)
+    no_hope_txt = f" (희망 미입력 {no_hope}명)" if no_hope else ""
+    passed = snap.get("passed", [])
+    failed = snap.get("failed", 0)
+
+    # 합격자는 이름을 다 적는다. 스무 명이 넘으면 메시지가 길어지니 수만 남긴다.
+    if passed:
+        listed = "\n".join(f"  · {w}" for w in passed[:20])
+        if len(passed) > 20:
+            listed += f"\n  … 외 {len(passed) - 20}명"
+        pass_block = f"\n🎉 <b>합격 {len(passed)}명</b>\n{listed}"
+    else:
+        pass_block = "\n🎉 합격: 아직 없음"
+
     return f"""🎓 <b>고입 진학현황 자동 동기화</b> ({now})
 
-👥 전체: {total}명 | 확정: {decided}명
-📊 유형별:
+👥 전체 {total}명{no_hope_txt} · 실제 접수 {applied}건 · 배정확정 {decided}명
+{pass_block}
+❌ 불합격·포기: {failed}건
+📊 희망 유형별:
 {type_lines or "  (데이터 없음)"}
 {special_block}{change_block}
 
