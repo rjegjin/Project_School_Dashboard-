@@ -36,7 +36,7 @@ SPREADSHEET_IDS = {
     "2026": "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0",
 }
 
-from class_sheet_schema import COLS, TYPE_MAP, SLOT_COLS  # 컬럼 위치는 한 곳에서만
+from class_sheet_schema import COLS, TYPE_MAP, SLOT_COLS, EARLY_GRAD_COLS, EARLY_GRAD_SLOTS  # 컬럼 위치는 한 곳에서만
 
 PRIORITY = ["영재고", "과학고", "예술계고", "특성화고", "자사고", "외고/국제고", "기타/대안", "일반고"]
 EMPTY_MARKERS = {"", "X", "x", "0"}
@@ -225,18 +225,31 @@ def load_early_graduate_sources(ss) -> list[SourceStudent]:
         if len(row) < 4 or not norm(row[3]):
             continue
 
-        hope_school = norm(row[8]) if len(row) > 8 else ""
-        gifted_mark = norm(row[14]) if len(row) > 14 else ""
-        hope_type = "영재고" if hope_school or gifted_mark in CHECK_MARKERS else ""
+        cell = lambda name: norm(row[EARLY_GRAD_COLS[name]]) if len(row) > EARLY_GRAD_COLS[name] else ""
+        hope_school = cell("영재고")
+
+        # 이 시트도 접수학교·결과 칸을 갖는다. 안 읽으면 슬롯이 빈 채로 나가서
+        # 실제 지원한 조기졸업자가 리포트에 "(희망)"으로 남는다 (2026-08).
+        slots = {sl: {"school": "", "result": "", "flags": []} for sl in SLOT_ORDER}
+        for sl, (sc, rc) in EARLY_GRAD_SLOTS.items():
+            school = norm(row[sc]) if len(row) > sc else ""
+            result = norm(row[rc]) if len(row) > rc else ""
+            if school in CHECK_MARKERS:   # "O" 표시는 학교명이 아니다
+                school = ""
+            slots[sl] = {"school": school, "result": result,
+                         "flags": ["결과코드비표준"] if result and result not in RESULT_CODES else []}
+
+        hope_type = "영재고" if hope_school or slots["영재고"]["school"] else ""
         students.append(
             SourceStudent(
-                grade=norm(row[0]) or "2",
-                cls=norm(row[1]),
-                num=norm(row[2]),
-                name=norm(row[3]),
-                gender=norm(row[4]) if len(row) > 4 else "",
+                grade=cell("학년") or "2",
+                cls=cell("반"),
+                num=cell("번호"),
+                name=cell("성명"),
+                gender=cell("성별"),
                 hope_type=hope_type,
                 hope_school=hope_school,
+                slots_json=json.dumps(slots, ensure_ascii=False),
                 source=f"조기졸업예정자!{row_idx}",
                 early_grad=True,
             )

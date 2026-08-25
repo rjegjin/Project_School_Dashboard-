@@ -43,6 +43,18 @@ def test_slot_order_is_chronological():
     assert g.SLOT_ORDER == ["영재고", "전기", "후기"]
 
 
+def test_display_school():
+    """표기 흔들림은 한 이름으로, 긴 영재학교명은 통칭으로."""
+    assert g.display_school("서울과학고등학교") == g.display_school("서울과학고") == "서울과학고"
+    assert g.display_school("대구과학고등학고") == "대구과학고"
+    assert g.display_school("한과영") == g.display_school("한국과학영재학교") == "한국영재"
+    assert g.display_school("세종과학예술영재학교") == "세종영재"
+    assert g.display_school("세종과학고") == "세종과학고"     # 다른 학교 — 안 줄인다
+    assert g.display_school("일반고") == "일반고"             # 유형 대체값은 그대로
+    assert all(len(g.display_school(v)) <= 7 for v in
+               ["인천과학예술영재학교", "한국과학기술원부설한국과학영재학교", "서울과학고등학교"])
+
+
 def test_header_style():
     """전기고 계열은 연두, 예술계고·자사고·외고는 분홍, 나머지는 중립"""
     assert g.header_style("영재고") == "hd-green"

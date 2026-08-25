@@ -20,6 +20,8 @@ import gspread
 from google.oauth2.service_account import Credentials
 from datetime import datetime
 
+from school_types import normalize_school
+
 # ==========================================
 # 설정
 # ==========================================
@@ -124,7 +126,10 @@ th.ban,td.ban{width:52px;text-align:center;color:var(--ink2);white-space:nowrap}
 th.nm,td.nm{width:58px;text-align:center;font-weight:600}
 th.g,td.g{width:28px;text-align:center;font-size:11px}
 .g-m{color:var(--stage)} .g-f{color:var(--fail)}
-td.sch{padding-left:8px;color:var(--ink2)}
+td.sch{padding-left:8px;color:var(--ink);word-break:keep-all}
+/* 접수 전(희망)은 흐린 색 + 점선 밑줄 — 흑백 인쇄에서도 구별된다 */
+td.sch.hope{color:var(--ink3);text-decoration:underline dotted;
+  text-decoration-color:color-mix(in oklab,var(--ink3) 55%,transparent);text-underline-offset:3px}
 th.sch{text-align:left;padding-left:8px}
 th.st,td.st{width:78px;text-align:center}
 .empty{text-align:center;padding:20px 0;color:var(--ink3);font-size:11px}
@@ -139,10 +144,8 @@ th.st,td.st{width:78px;text-align:center}
 .b-fail{background:var(--fail-bg);color:var(--fail);text-decoration:line-through}
 .b-giveup{background:var(--wait-bg);color:var(--wait);text-decoration:line-through}
 .b-check{background:var(--check-bg);color:var(--check);border-color:var(--check)}
-.note{margin-left:4px;font-size:10px;color:var(--ink3)}
 .warn{margin-left:4px;font-size:10px;color:var(--check);font-weight:700}
-.tag{margin-left:4px;padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700;
-  background:var(--check-bg);color:var(--check)}
+.hope-key{color:var(--ink3);text-decoration:underline dotted;text-underline-offset:3px}
 
 /* 범례·꼬리말 */
 .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:10.5px;color:var(--ink3)}
@@ -363,30 +366,45 @@ def section_summary(students: list) -> str:
     return " · ".join(parts)
 
 
+# 정규화는 매칭용이라 정식 명칭으로 모은다(한과영 → 한국과학영재학교). 표에는
+# 반대로 선생님들이 실제로 쓰는 통칭을 쓴다 — 여기서만 짧게 되돌린다.
+DISPLAY_ABBR = {
+    "한국과학영재학교": "한국영재",
+    "세종과학예술영재학교": "세종영재",
+    "인천과학예술영재학교": "인천영재",
+    "광주과학예술영재학교": "광주영재",
+    "대구과학예술영재학교": "대구영재",
+}
+
+
+def display_school(name: str) -> str:
+    """표에 쓸 짧은 이름. 서울과학고등학교와 서울과학고가 같은 폭으로 보인다."""
+    std = normalize_school(name) or name
+    return DISPLAY_ABBR.get(std, std)
+
+
 def make_section(title: str, students: list) -> str:
     if not students:
         rows_html = '<tr><td colspan="6" class="empty">해당 없음</td></tr>'
     else:
         rows_html = ""
         for i, s in enumerate(students):
-            class_label = f"{s['class']}반"
-            marks = ""
-            # 접수학교가 없으면 희망학교를 대신 보여주는 중이므로 그렇게 표시한다.
-            if not s.get("applied"):
-                marks += '<span class="note">(희망)</span>'
-            # 시트 입력이 어긋난 행은 배지 색을 뺏지 않고 학교명 옆에만 표시한다.
-            if s.get("needs_check"):
-                marks += '<span class="warn" title="입시_트래킹 데이터상태=확인필요">⚠</span>'
-            if s.get("early_grad"):
-                class_label = f"{s.get('grade') or '2'}학년 {s['class']}반"
-                marks += '<span class="tag">조기졸업</span>'
+            # 조기졸업자는 반 칸이 "2학년 12반"이라 그 자체로 구별된다 — 태그를 덧붙이지 않는다.
+            class_label = (f"{s.get('grade') or '2'}학년 {s['class']}반"
+                           if s.get("early_grad") else f"{s['class']}반")
+            # 희망/접수는 글자를 덧붙이지 않고 서체로 구분한다. 후기고는 342행 중
+            # 대부분이 접수 전이라 "(희망)"을 매 줄에 적으면 그게 곧 소음이 된다.
+            sch_cls = "sch" if s.get("applied") else "sch hope"
+            tip = "" if s.get("applied") else ' title="아직 접수 전 — 희망학교"'
+            warn = ('<span class="warn" title="입시_트래킹 데이터상태=확인필요">⚠</span>'
+                    if s.get("needs_check") else "")
             rows_html += f"""
             <tr>
               <td class="num">{i + 1}</td>
               <td class="ban">{class_label}</td>
               <td class="nm">{s['name']}</td>
               <td class="g g-{'m' if s['gender'] == '남' else 'f'}">{s['gender']}</td>
-              <td class="sch">{s['school']}{marks}</td>
+              <td class="{sch_cls}"{tip}>{display_school(s['school'])}{warn}</td>
               <td class="st">{make_badge(s['status'], s.get('kind', 'pending'), s.get('raw', ''))}</td>
             </tr>"""
 
@@ -426,6 +444,8 @@ def generate_html(sections: list, title: str, filepath: str, year: str) -> str:
         f'<i><span class="dot" style="background:var(--{c})"></span>{k}</i>'
         for k, c in [("합격", "pass"), ("단계 통과", "stage"), ("대기", "wait"),
                      ("불합격·포기", "fail"), ("확인 필요", "check")])
+    legend += ('<i><span class="hope-key">학교명</span> 아직 접수 전(희망학교)</i>'
+               '<i><span class="warn">⚠</span> 시트 입력 확인 필요</i>')
 
     html = f"""<title>{title}</title>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -446,8 +466,8 @@ def generate_html(sections: list, title: str, filepath: str, year: str) -> str:
   <div class="legend">{legend}</div>
 
   <footer>
-    지원학교의 <span class="note">(희망)</span>은 아직 접수 전이라 희망학교를 대신 보여주는 칸,
-    <span class="warn">⚠</span>는 시트 입력 확인이 필요한 행입니다.
+    학교명은 짧은 이름으로 통일해 표시합니다(서울과학고등학교 → 서울과학고).
+    반이 <b>2학년</b>으로 적힌 학생은 조기졸업 예정자입니다.
     한 학생이 여러 전형에 접수했으면 전형마다 한 줄씩 나옵니다.
   </footer>
 </div>"""
