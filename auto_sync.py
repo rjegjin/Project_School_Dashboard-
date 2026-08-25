@@ -778,6 +778,32 @@ def main():
         except Exception as e:
             log(f"  ⚠ HTML 생성 실패 (계속 진행): {e}")
 
+    # 4.4단계: 컬러리포트 (인쇄용) — 자급식 단일 HTML
+    if dry_run:
+        log("  [DRY-RUN] 컬러리포트 생성 생략")
+    else:
+        try:
+            import generate_table
+            # 이미 2단계에서 동기화했으므로 여기서 또 부르지 않는다.
+            students = generate_table.fetch_from_tracking("2026")
+            out = lambda n: str(Path(generate_table.OUTPUT_DIR) / n)
+            by_type: dict[str, list] = {}
+            for st in students:
+                by_type.setdefault(st["type"], []).append(st)
+            early = [(t, by_type[t]) for t in generate_table.EARLY_TYPES if t in by_type]
+            known = set(generate_table.EARLY_TYPES + generate_table.LATE_TYPES)
+            late = [(t, by_type[t]) for t in generate_table.LATE_TYPES if t in by_type]
+            late += [(t, v) for t, v in by_type.items() if t not in known]
+            if early:
+                generate_table.generate_html(
+                    early, "2026 전기고 전형 진행 현황", out("전기고_컬러리포트.html"), "2026")
+            if late:
+                generate_table.generate_html(
+                    late, "2026 후기고 전형 진행 현황", out("후기고_컬러리포트.html"), "2026")
+            log("  ✅ 컬러리포트 2개 갱신 완료")
+        except Exception as e:
+            log(f"  ⚠ 컬러리포트 생성 실패 (계속 진행): {e}")
+
     # 4.5단계: 특별전형 HTML 생성
     if dry_run:
         log("  [DRY-RUN] 공유 데이터 기반 특별전형 HTML 생성 생략")
