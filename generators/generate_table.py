@@ -42,13 +42,127 @@ LATE_TYPES  = ["자사고", "외고/국제고", "비평준화고", "기타/대�
 OUTPUT_DIR = os.path.join(os.path.dirname(__file__), "..", "reports")
 
 # 섹션 헤더 색 — 전기고는 연두, 후기고 중 예술계고·자사고·외고/국제고는 분홍.
-# oklab: 밝기(L)를 고정해 두 색의 인쇄 농도를 맞춘다. hex는 oklab 미지원 브라우저용 대체값.
-PALETTE = {
-    "green": ("#e6f4ea", "oklab(0.93 -0.052 0.03)", "#2f6b46", "oklab(0.45 -0.087 0.05)",
-              "#c7e5d3", "oklab(0.86 -0.061 0.035)"),
-    "pink":  ("#fbe8ee", "oklab(0.93 0.055 -0.005)", "#8f3355", "oklab(0.48 0.139 -0.012)",
-              "#f2cdd9", "oklab(0.86 0.070 -0.006)"),
+# oklab으로 두 색의 밝기(L)를 맞춰 인쇄 농도를 같게 한다. 값은 CSS 변수로 나간다.
+CSS = r"""
+:root{
+  --ground:#f7f7f9; --card:#fff; --ink:#1b1f24; --ink2:#5c6470; --ink3:#878e99;
+  --line:#e4e6ec; --line2:#eef0f4;
+  --hd-g-bg:oklab(0.94 -0.045 0.026); --hd-g-fg:oklab(0.44 -0.087 0.05); --hd-g-ln:oklab(0.87 -0.058 0.033);
+  --hd-p-bg:oklab(0.94 0.048 -0.004); --hd-p-fg:oklab(0.46 0.139 -0.012); --hd-p-ln:oklab(0.87 0.068 -0.006);
+  --pass:#12704a; --pass-bg:#e4f2ea; --stage:#1f5b9e; --stage-bg:#e5edf7;
+  --fail:#9b555c; --fail-bg:#f4ecec; --wait:#6a7280; --wait-bg:#eef0f3;
+  --check:#8a5c0c; --check-bg:#faf0da; --shadow:0 1px 2px rgba(20,24,32,.06),0 0 0 1px var(--line);
 }
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --ground:#12151a; --card:#1a1e25; --ink:#e7e9ee; --ink2:#a0a8b4; --ink3:#79818e;
+  --line:#2b313a; --line2:#242932;
+  --hd-g-bg:oklab(0.33 -0.045 0.026); --hd-g-fg:oklab(0.88 -0.075 0.045); --hd-g-ln:oklab(0.42 -0.05 0.03);
+  --hd-p-bg:oklab(0.33 0.05 -0.004); --hd-p-fg:oklab(0.88 0.09 -0.01); --hd-p-ln:oklab(0.42 0.06 -0.006);
+  --pass:#69cf9f; --pass-bg:#153027; --stage:#7ab3ee; --stage-bg:#14263a;
+  --fail:#d29aa0; --fail-bg:#2e2124; --wait:#98a0ac; --wait-bg:#23282f;
+  --check:#e0b055; --check-bg:#332818; --shadow:0 1px 2px rgba(0,0,0,.3),0 0 0 1px var(--line);
+}}
+:root[data-theme="dark"]{
+  --ground:#12151a; --card:#1a1e25; --ink:#e7e9ee; --ink2:#a0a8b4; --ink3:#79818e;
+  --line:#2b313a; --line2:#242932;
+  --hd-g-bg:oklab(0.33 -0.045 0.026); --hd-g-fg:oklab(0.88 -0.075 0.045); --hd-g-ln:oklab(0.42 -0.05 0.03);
+  --hd-p-bg:oklab(0.33 0.05 -0.004); --hd-p-fg:oklab(0.88 0.09 -0.01); --hd-p-ln:oklab(0.42 0.06 -0.006);
+  --pass:#69cf9f; --pass-bg:#153027; --stage:#7ab3ee; --stage-bg:#14263a;
+  --fail:#d29aa0; --fail-bg:#2e2124; --wait:#98a0ac; --wait-bg:#23282f;
+  --check:#e0b055; --check-bg:#332818; --shadow:0 1px 2px rgba(0,0,0,.3),0 0 0 1px var(--line);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);
+  font-family:"IBM Plex Sans KR","Apple SD Gothic Neo",system-ui,sans-serif;
+  font-size:13px;line-height:1.5;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.wrap{max-width:1240px;margin:0 auto;padding:28px 20px 40px;display:flex;flex-direction:column;gap:20px}
+
+/* 페이지 머리 — 제목과 한눈 집계 */
+.top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;
+  padding-bottom:16px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.02em;text-wrap:balance}
+.sub{margin:4px 0 0;color:var(--ink3);font-size:11.5px;
+  font-family:"IBM Plex Mono",ui-monospace,monospace}
+.stats{display:flex;gap:22px;flex-wrap:wrap}
+.stat{display:flex;flex-direction:column;gap:1px}
+.stat b{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:19px;font-weight:500;
+  font-variant-numeric:tabular-nums;line-height:1.1}
+.stat span{font-size:10.5px;color:var(--ink3);letter-spacing:.06em}
+.stat.s-pass b{color:var(--pass)} .stat.s-stage b{color:var(--stage)}
+.stat.s-check b{color:var(--check)}
+.btn{font:inherit;font-size:12px;padding:7px 14px;border-radius:7px;cursor:pointer;
+  background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.btn:hover{background:var(--line2)}
+.btn:focus-visible{outline:2px solid var(--stage);outline-offset:2px}
+
+/* 섹션 카드 */
+.grid{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap}
+.card{flex:1 1 260px;min-width:0;background:var(--card);border-radius:10px;
+  box-shadow:var(--shadow);overflow:hidden}
+.card>header{padding:9px 12px;text-align:center;border-bottom:2px solid var(--line)}
+.card>header h2{margin:0;font-size:13.5px;font-weight:600;display:flex;
+  align-items:center;justify-content:center;gap:6px}
+.count{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11px;font-weight:500;
+  font-variant-numeric:tabular-nums;padding:1px 7px;border-radius:99px;
+  background:color-mix(in oklab,currentColor 14%,transparent)}
+.tally{margin:3px 0 0;font-size:10.5px;opacity:.75;font-variant-numeric:tabular-nums}
+.hd-green{background:var(--hd-g-bg);color:var(--hd-g-fg);border-bottom-color:var(--hd-g-ln)}
+.hd-pink{background:var(--hd-p-bg);color:var(--hd-p-fg);border-bottom-color:var(--hd-p-ln)}
+.hd-plain{background:var(--line2);color:var(--ink2)}
+
+/* 표 */
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{padding:6px 4px;font-weight:500;font-size:10.5px;color:var(--ink3);
+  letter-spacing:.04em;background:var(--line2);border-bottom:1px solid var(--line)}
+td{padding:5px 4px;border-bottom:1px solid var(--line2);vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover{background:var(--line2)}
+th.num,td.num{width:26px;text-align:center;color:var(--ink3);
+  font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+th.ban,td.ban{width:52px;text-align:center;color:var(--ink2);white-space:nowrap}
+th.nm,td.nm{width:58px;text-align:center;font-weight:600}
+th.g,td.g{width:28px;text-align:center;font-size:11px}
+.g-m{color:var(--stage)} .g-f{color:var(--fail)}
+td.sch{padding-left:8px;color:var(--ink2)}
+th.sch{text-align:left;padding-left:8px}
+th.st,td.st{width:78px;text-align:center}
+.empty{text-align:center;padding:20px 0;color:var(--ink3);font-size:11px}
+
+/* 진행 상태 — 색과 형태 둘 다로 구분해 흑백 인쇄에서도 읽힌다 */
+.badge{display:inline-block;padding:2px 7px;border-radius:5px;font-size:10.5px;
+  font-weight:600;white-space:nowrap;border:1px solid transparent}
+.b-final{background:var(--pass-bg);color:var(--pass);border-color:var(--pass)}
+.b-assigned{background:var(--pass-bg);color:var(--pass);border-color:var(--pass)}
+.b-stage{background:var(--stage-bg);color:var(--stage);border-color:var(--stage)}
+.b-pending{background:var(--wait-bg);color:var(--wait)}
+.b-fail{background:var(--fail-bg);color:var(--fail);text-decoration:line-through}
+.b-giveup{background:var(--wait-bg);color:var(--wait);text-decoration:line-through}
+.b-check{background:var(--check-bg);color:var(--check);border-color:var(--check)}
+.note{margin-left:4px;font-size:10px;color:var(--ink3)}
+.warn{margin-left:4px;font-size:10px;color:var(--check);font-weight:700}
+.tag{margin-left:4px;padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700;
+  background:var(--check-bg);color:var(--check)}
+
+/* 범례·꼬리말 */
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:10.5px;color:var(--ink3)}
+.legend i{font-style:normal;display:inline-flex;align-items:center;gap:5px}
+.dot{width:8px;height:8px;border-radius:2px;display:inline-block}
+foot,footer{color:var(--ink3);font-size:10.5px;text-align:center;
+  border-top:1px solid var(--line);padding-top:12px}
+footer a{color:var(--ink2)}
+
+@media print{
+  @page{size:A4 landscape;margin:8mm}
+  body{background:#fff;font-size:10.5px}
+  .wrap{max-width:none;padding:0;gap:10px}
+  .no-print{display:none!important}
+  .card{box-shadow:none;border:1px solid #d8dbe1;break-inside:avoid}
+  .grid{flex-wrap:nowrap}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+"""
+
 SECTION_COLOR = dict(
     {t: "green" for t in ["영재고", "과학고", "특성화고"]},
     **{t: "pink" for t in ["예술계고", "자사고", "외고/국제고"]},
@@ -56,13 +170,8 @@ SECTION_COLOR = dict(
 
 
 def header_style(section_title: str) -> str:
-    key = SECTION_COLOR.get(section_title)
-    if not key:
-        return ""
-    bg, bg_ok, fg, fg_ok, bd, bd_ok = PALETTE[key]
-    return (f'style="background:{bg};background:{bg_ok};'
-            f'color:{fg};color:{fg_ok};'
-            f'border-bottom-color:{bd};border-bottom-color:{bd_ok}"')
+    """섹션 헤더의 색 계열 클래스. 없으면 중립색."""
+    return f'hd-{SECTION_COLOR[section_title]}' if section_title in SECTION_COLOR else "hd-plain"
 
 
 # 입시_트래킹 시기 슬롯 (2026-07-07 재설계). 유형 → 그 학생이 속한 슬롯.
@@ -236,20 +345,9 @@ def fetch_from_tracking(year: str):
 # HTML 생성
 # ==========================================
 def make_badge(status: str, kind: str = "pending", raw: str = "") -> str:
-    base = "inline-flex items-center px-2 py-0.5 rounded text-xs font-bold border"
-    style = {
-        "final":    ("bg-green-100 text-green-700 border-green-200", "🎉 "),
-        "assigned": ("bg-emerald-100 text-emerald-700 border-emerald-200", "🏫 "),
-        "stage":    ("bg-blue-100 text-blue-700 border-blue-200", "📋 "),
-        "pending":  ("bg-gray-100 text-gray-500 border-gray-200", ""),
-        "fail":     ("bg-red-50 text-red-400 border-red-100 line-through", ""),
-        "giveup":   ("bg-slate-100 text-slate-400 border-slate-200 line-through", ""),
-        "check":    ("bg-amber-100 text-amber-700 border-amber-200", "⚠ "),
-    }.get(kind, ("bg-slate-50 text-slate-500 border-slate-200", ""))
-    cls, emoji = style
-    # 원문을 title로 남긴다 — 표시는 정규화하되 근거는 지우지 않는다.
+    # 시트 원문을 title로 남긴다 — 표시는 정규화하되 근거는 지우지 않는다.
     tip = f' title="시트 원문: {raw}"' if raw and raw != status else ""
-    return f'<span class="{base} {cls}"{tip}>{emoji}{status}</span>'
+    return f'<span class="badge b-{kind}"{tip}>{status}</span>'
 
 
 def section_summary(students: list) -> str:
@@ -266,141 +364,98 @@ def section_summary(students: list) -> str:
 
 
 def make_section(title: str, students: list) -> str:
-    summary = section_summary(students)
-    style = header_style(title)
     if not students:
-        rows_html = f'<tr><td colspan="6" class="text-center py-6 text-gray-300 text-xs">해당 없음</td></tr>'
+        rows_html = '<tr><td colspan="6" class="empty">해당 없음</td></tr>'
     else:
         rows_html = ""
         for i, s in enumerate(students):
-            gender_cls = "text-blue-500" if s["gender"] == "남" else "text-red-400"
             class_label = f"{s['class']}반"
+            marks = ""
             # 접수학교가 없으면 희망학교를 대신 보여주는 중이므로 그렇게 표시한다.
-            hope_mark = "" if s.get("applied") else '<span class="ml-1 text-[10px] text-slate-400">(희망)</span>'
-            # 시트 입력이 어긋난 행은 배지 색을 바꾸지 않고 학교명 옆에만 표시한다 (인쇄 가독성).
+            if not s.get("applied"):
+                marks += '<span class="note">(희망)</span>'
+            # 시트 입력이 어긋난 행은 배지 색을 뺏지 않고 학교명 옆에만 표시한다.
             if s.get("needs_check"):
-                hope_mark += '<span class="ml-1 text-[10px] text-amber-600 font-bold" title="입시_트래킹 데이터상태=확인필요">⚠</span>'
-            early_badge = ""
+                marks += '<span class="warn" title="입시_트래킹 데이터상태=확인필요">⚠</span>'
             if s.get("early_grad"):
-                grade = s.get("grade") or "2"
-                class_label = f"{grade}학년 {s['class']}반"
-                early_badge = '<span class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 text-[10px] font-extrabold">조기졸업</span>'
+                class_label = f"{s.get('grade') or '2'}학년 {s['class']}반"
+                marks += '<span class="tag">조기졸업</span>'
             rows_html += f"""
-            <tr class="hover:bg-slate-50 transition-colors">
-                <td class="text-center text-gray-400 font-mono py-2 border-r border-gray-100">{i+1}</td>
-                <td class="text-center py-2 border-r border-gray-100 text-gray-600">{class_label}</td>
-                <td class="text-center py-2 border-r border-gray-100 font-semibold text-gray-800">{s['name']}</td>
-                <td class="text-center py-2 border-r border-gray-100 text-xs {gender_cls}">{s['gender']}</td>
-                <td class="py-2 border-r border-gray-100 pl-2 font-medium text-gray-700">{s['school']}{hope_mark}{early_badge}</td>
-                <td class="text-center py-2">{make_badge(s['status'], s.get('kind', 'pending'), s.get('raw', ''))}</td>
+            <tr>
+              <td class="num">{i + 1}</td>
+              <td class="ban">{class_label}</td>
+              <td class="nm">{s['name']}</td>
+              <td class="g g-{'m' if s['gender'] == '남' else 'f'}">{s['gender']}</td>
+              <td class="sch">{s['school']}{marks}</td>
+              <td class="st">{make_badge(s['status'], s.get('kind', 'pending'), s.get('raw', ''))}</td>
             </tr>"""
 
     return f"""
-    <div class="flex-1 min-w-0 bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <h3 class="text-center font-bold bg-slate-50 py-2.5 border-b border-gray-200 text-slate-700 text-sm" {style}>
-            {title}
-            <span class="ml-1 inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-200 text-slate-600">{len(students)}</span>
-            <div class="font-normal text-[10px] text-slate-400 mt-0.5">{summary}</div>
-        </h3>
-        <table class="w-full text-xs">
-            <thead class="bg-slate-100 border-b border-gray-200 text-slate-500">
-                <tr>
-                    <th class="py-2 w-7">No</th>
-                    <th class="py-2 w-10">반</th>
-                    <th class="py-2 w-14">이름</th>
-                    <th class="py-2 w-9">성별</th>
-                    <th class="py-2 text-left pl-2">지원학교</th>
-                    <th class="py-2 w-20">진행상황</th>
-                </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100">{rows_html}</tbody>
+    <section class="card">
+      <header class="{header_style(title)}">
+        <h2>{title}<span class="count">{len(students)}</span></h2>
+        <p class="tally">{section_summary(students)}</p>
+      </header>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th class="num">No</th><th class="ban">반</th><th class="nm">이름</th>
+            <th class="g">성별</th><th class="sch">지원학교</th><th class="st">진행상황</th>
+          </tr></thead>
+          <tbody>{rows_html}</tbody>
         </table>
-    </div>"""
+      </div>
+    </section>"""
 
 
 def generate_html(sections: list, title: str, filepath: str, year: str) -> str:
-    """
-    sections: [ (section_title, [student, ...]), ... ]
-    """
+    """sections: [(섹션명, [학생, ...]), ...]"""
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
 
-    content_html = ""
-    total = 0
-    pass_cnt = 0
-    for sec_title, students in sections:
-        content_html += make_section(sec_title, students)
-        content_html += '<div class="w-4 shrink-0"></div>'
-        total += len(students)
-        pass_cnt += sum(1 for s in students if s.get("kind") in ("final", "assigned"))
+    body = "".join(make_section(t, st) for t, st in sections)
+    everyone = [s for _t, st in sections for s in st]
+    n = lambda *k: sum(1 for s in everyone if s.get("kind") in k)
+    checks = sum(1 for s in everyone if s.get("kind") == "check" or s.get("needs_check"))
+    stats = [("전체", len(everyone), ""), ("합격", n("final", "assigned"), "s-pass"),
+             ("진행", n("stage"), "s-stage"), ("대기", n("pending"), ""),
+             ("종료", n("fail", "giveup"), ""), ("확인 필요", checks, "s-check")]
+    stats_html = "".join(
+        f'<div class="stat {cls}"><b>{v}</b><span>{k}</span></div>' for k, v, cls in stats)
 
-    pass_badge = f'<span class="text-green-600 font-bold ml-3">🎉 {pass_cnt}명 합격</span>' if pass_cnt else ""
+    legend = "".join(
+        f'<i><span class="dot" style="background:var(--{c})"></span>{k}</i>'
+        for k, c in [("합격", "pass"), ("단계 통과", "stage"), ("대기", "wait"),
+                     ("불합격·포기", "fail"), ("확인 필요", "check")])
 
-    html = f"""<!DOCTYPE html>
-<html lang="ko">
-<head>
-    <meta charset="UTF-8">
-    <title>{title}</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet"
-          href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css"/>
-    <style>
-        body {{ font-family: "Pretendard Variable", Pretendard, -apple-system, sans-serif;
-               -webkit-print-color-adjust: exact; }}
-        @media print {{
-            @page {{ size: landscape; margin: 8mm; }}
-            .no-print {{ display: none !important; }}
-            body {{ background: white; padding: 0; }}
-            .shadow-sm {{ box-shadow: none; }}
-        }}
-    </style>
-</head>
-<body class="p-8 bg-slate-50 min-h-screen">
-    <div class="max-w-[297mm] mx-auto">
-        <header class="flex justify-between items-end mb-6 border-b border-slate-300 pb-4">
-            <div>
-                <h1 class="text-2xl font-extrabold text-slate-800">{title}</h1>
-                <div class="flex gap-3 mt-1.5 text-xs font-medium text-slate-500">
-                    <span>총 <b class="text-slate-700">{total}</b>명{pass_badge}</span>
-                </div>
-                <div class="flex gap-3 mt-1 text-[11px] text-slate-400">
-                    <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-blue-400"></span>1차합격</span>
-                    <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-purple-400"></span>2차합격</span>
-                    <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-green-500"></span>최종합격</span>
-                    <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-red-300"></span>불합격</span>
-                    <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400"></span>확인필요</span>
-                </div>
-            </div>
-            <div class="text-right">
-                <p class="text-xs text-slate-400 mb-2 font-mono">업데이트: {datetime.now().strftime('%Y-%m-%d %H:%M')}</p>
-                <button onclick="window.print()"
-                        class="no-print bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-bold shadow">
-                    🖨 인쇄하기
-                </button>
-            </div>
-        </header>
-
-        <div class="flex flex-row items-start gap-0">
-            {content_html}
-        </div>
-
-        <footer class="mt-6 text-center border-t border-slate-200 pt-3">
-            <p class="text-[10px] text-slate-400">
-                {year}학년도 목일중학교 진학현황 컬러리포트 &nbsp;|&nbsp;
-                <a href="전기고_컬러리포트.html" class="underline">전기고</a> |
-                <a href="후기고_컬러리포트.html" class="underline">후기고</a> |
-                <a href="전체_현황.html" class="underline">전체</a>
-            </p>
-        </footer>
+    html = f"""<title>{title}</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>{CSS}</style>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>{title}</h1>
+      <p class="sub">{year}학년도 목일중학교 · 갱신 {datetime.now().strftime('%Y-%m-%d %H:%M')}</p>
     </div>
-</body>
-</html>"""
+    <div class="stats">{stats_html}</div>
+    <button class="btn no-print" onclick="window.print()">인쇄</button>
+  </div>
+
+  <div class="grid">{body}</div>
+
+  <div class="legend">{legend}</div>
+
+  <footer>
+    지원학교의 <span class="note">(희망)</span>은 아직 접수 전이라 희망학교를 대신 보여주는 칸,
+    <span class="warn">⚠</span>는 시트 입력 확인이 필요한 행입니다.
+    한 학생이 여러 전형에 접수했으면 전형마다 한 줄씩 나옵니다.
+  </footer>
+</div>"""
 
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(html)
-
-    abs_path = os.path.abspath(filepath)
-    print(f"  ✅ {os.path.basename(filepath)}  ({total}명)")
-    return abs_path
+    print(f"  ✅ {os.path.basename(filepath)}  ({len(everyone)}행)")
+    return os.path.abspath(filepath)
 
 
 # ==========================================
