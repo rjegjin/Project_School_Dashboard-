@@ -11,6 +11,13 @@ import plotly.express as px
 from io import BytesIO
 import paramiko
 
+# ── 입시 결과 판정 ────────────────────────────────────────────────────────────
+# 규칙은 generators/generate_table.py 한 곳에만 둔다. 여기에 복사해 두면 한쪽만
+# 고쳐졌을 때 조용히 어긋난다 — 2026-08 한과영 사고가 정확히 그렇게 났다.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "generators"))
+from generate_table import result_status as _result_status  # noqa: E402
+
+
 # ==========================================
 # 설정
 # ==========================================
@@ -79,6 +86,35 @@ def load_2026_data():
         df["유형"] = _first_nonempty(
             _col("후기_유형"), _col("전기_유형"), _col("희망유형"), _col("유형")
         )
+
+        # 최종 결과 상태 계산 (가장 늦은 슬롯의 결과)
+        def _get_result_status(row):
+            """한 학생의 최종 결과 → (라벨, kind).
+            가장 늦은 슬롯(후기→전기→영재고 순) 중 접수학교가 있는 것의 결과를 반환.
+            """
+            for school_col, result_col in [
+                ("후기_접수학교", "후기_결과"),
+                ("전기_접수학교", "전기_결과"),
+                ("영재고_접수", "영재고_결과"),
+            ]:
+                if school_col in df.columns and result_col in df.columns:
+                    school = str(row.get(school_col, "")).strip()
+                    if school:  # 이 슬롯에 접수했음
+                        result = str(row.get(result_col, "")).strip()
+                        return _result_status(result)
+            # 아무 슬롯도 접수 안 함 → 희망 상태
+            return "희망중", "pending"
+
+        df[["_final_label", "_final_kind"]] = df.apply(
+            lambda row: pd.Series(_get_result_status(row)), axis=1
+        )
+
+        # 호환성용 "최종" 컬럼 (기존 코드가 '합격' 완전일치로 사용)
+        # kind가 'final'이면 "합격", 아니면 빈 문자열 (기존 로직과 호환)
+        df["최종"] = df["_final_kind"].apply(
+            lambda kind: "합격" if kind == "final" else ""
+        )
+
         return df
     except Exception as e:
         st.error(f"2026 데이터 로드 실패: {e}")
@@ -548,7 +584,7 @@ with tab1:
             )
 
         with col2:
-            passed = len(df_full[df_full['최종'].astype(str).str.contains('합격', na=False)]) if '최종' in df_full.columns else 0
+            passed = (df_full["_final_kind"] == "final").sum() if "_final_kind" in df_full.columns else 0
             st.metric(
                 "🎉 합격",
                 passed,
@@ -622,13 +658,13 @@ with tab2:
             st.metric("📊 전기고 지원자", len(early_df))
         
         with col2:
-            if not early_df.empty and '최종' in early_df.columns:
-                passed = len(early_df[early_df['최종'].astype(str).str.contains('합격', na=False)])
+            if not early_df.empty and "_final_kind" in early_df.columns:
+                passed = (early_df["_final_kind"] == "final").sum()
                 st.metric("🎉 합격자", passed)
-        
+
         with col3:
-            if not early_df.empty and len(early_df) > 0 and '최종' in early_df.columns:
-                passed = len(early_df[early_df['최종'].astype(str).str.contains('합격', na=False)])
+            if not early_df.empty and "_final_kind" in early_df.columns:
+                passed = (early_df["_final_kind"] == "final").sum()
                 rate = (passed / len(early_df) * 100)
                 st.metric("📈 합격률", f"{rate:.1f}%")
         
@@ -685,13 +721,13 @@ with tab3:
             st.metric("📊 후기고 지원자", len(late_df))
         
         with col2:
-            if not late_df.empty and '최종' in late_df.columns:
-                passed = len(late_df[late_df['최종'].astype(str).str.contains('합격', na=False)])
+            if not late_df.empty and "_final_kind" in late_df.columns:
+                passed = (late_df["_final_kind"] == "final").sum()
                 st.metric("🎉 합격자", passed)
-        
+
         with col3:
-            if not late_df.empty and len(late_df) > 0 and '최종' in late_df.columns:
-                passed = len(late_df[late_df['최종'].astype(str).str.contains('합격', na=False)])
+            if not late_df.empty and "_final_kind" in late_df.columns:
+                passed = (late_df["_final_kind"] == "final").sum()
                 rate = (passed / len(late_df) * 100)
                 st.metric("📈 합격률", f"{rate:.1f}%")
         
@@ -744,9 +780,9 @@ with tab4:
         class_summary = df.groupby('반').agg({
             '성명': 'count',
         }).rename(columns={'성명': '지원자'})
-        
-        if '최종' in df.columns:
-            class_summary['합격자'] = df[df['최종'].astype(str).str.contains('합격', na=False)].groupby('반').size()
+
+        if "_final_kind" in df.columns:
+            class_summary['합격자'] = df[df['_final_kind'] == 'final'].groupby('반').size()
             class_summary['합격자'] = class_summary['합격자'].fillna(0).astype(int)
             class_summary['합격률(%)'] = (class_summary['합격자'] / class_summary['지원자'] * 100).round(1)
         
@@ -860,11 +896,17 @@ if tab8 is not None:
             st.subheader("1️⃣ 누락된 정보 현황")
 
             missing_data = {}
-            for col in ['반', '번호', '성명', '성별', '유형', '최종', '배정학교']:
+            for col in ['반', '번호', '성명', '성별', '유형', '배정학교']:
                 if col in df_full.columns:
                     missing_count = (df_full[col] == '').sum() + df_full[col].isna().sum()
                     missing_pct = (missing_count / len(df_full) * 100) if len(df_full) > 0 else 0
                     missing_data[col] = {'누락': missing_count, '비율(%)': round(missing_pct, 1)}
+
+            # 최종 결과는 "_final_kind"로 판정 (pending이면 미입력)
+            if "_final_kind" in df_full.columns:
+                missing_count = (df_full["_final_kind"] == "pending").sum()
+                missing_pct = (missing_count / len(df_full) * 100) if len(df_full) > 0 else 0
+                missing_data['최종'] = {'누락': missing_count, '비율(%)': round(missing_pct, 1)}
 
             missing_df = pd.DataFrame(missing_data).T
             missing_df = missing_df[missing_df['누락'] > 0]  # 누락이 있는 것만
@@ -924,18 +966,16 @@ if tab8 is not None:
                     )
                     error_count += len(invalid_types)
 
-            # 최종 결과 오류
-            if '최종' in df_full.columns:
-                valid_finals = ['합격', '불합격', '']
-                invalid_finals = df_full[~df_full['최종'].isin(valid_finals)]
-                if len(invalid_finals) > 0:
-                    st.error(f"❌ 최종 결과 오류: {len(invalid_finals)}명")
+            # 최종 결과 확인 (오류가 아닌 미입력 확인)
+            if "_final_kind" in df_full.columns:
+                check_needed = df_full[df_full["_final_kind"] == "check"]
+                if len(check_needed) > 0:
+                    st.warning(f"⚠️ 확인 필요한 결과: {len(check_needed)}명 (읽을 수 없는 형식)")
                     st.dataframe(
-                        invalid_finals[['반', '번호', '성명', '최종']],
+                        check_needed[['반', '번호', '성명', '_final_label']],
                         use_container_width=True,
                         hide_index=True
                     )
-                    error_count += len(invalid_finals)
 
             if error_count == 0:
                 st.success("✅ 데이터 오류가 없습니다!")
@@ -953,7 +993,7 @@ if tab8 is not None:
                 '번호 입력': ('번호' in df_full.columns and (df_full['번호'] != '').sum()),
                 '성명 입력': ('성명' in df_full.columns and (df_full['성명'] != '').sum()),
                 '유형 입력': ('유형' in df_full.columns and (df_full['유형'] != '').sum()),
-                '최종 입력': ('최종' in df_full.columns and (df_full['최종'] != '').sum()),
+                '최종 입력': ('_final_kind' in df_full.columns and (df_full['_final_kind'] != 'pending').sum()),
                 '배정학교 입력': ('배정학교' in df_full.columns and (df_full['배정학교'] != '').sum()),
             }
 
@@ -1011,12 +1051,23 @@ if tab9 is not None:
                 )
 
             with col_f2:
-                selected_finals = st.multiselect(
-                    "최종 결과",
-                    [x for x in df_full['최종'].unique() if x],
-                    default=[x for x in df_full['최종'].unique() if x],
-                    key="filter_final"
-                )
+                # 최종 결과 필터 (상세 라벨로 제공)
+                if "_final_label" in df_full.columns:
+                    final_options = [x for x in df_full['_final_label'].unique() if x and x != "지원중"]
+                    selected_finals = st.multiselect(
+                        "최종 결과",
+                        final_options,
+                        default=final_options[:3] if final_options else [],  # 최대 3개 기본선택
+                        key="filter_final"
+                    )
+                    # 선택된 라벨에 해당하는 kind 찾기 (필터 적용용)
+                    final_kinds_to_include = []
+                    for label in selected_finals:
+                        kinds = df_full[df_full['_final_label'] == label]['_final_kind'].unique()
+                        final_kinds_to_include.extend(kinds)
+                else:
+                    selected_finals = []
+                    final_kinds_to_include = []
 
             with col_f3:
                 selected_classes = st.multiselect(
@@ -1027,11 +1078,11 @@ if tab9 is not None:
                 )
 
             # 필터 적용
-            filtered_df = df_full[
-                (df_full['유형'].isin(selected_types)) &
-                (df_full['최종'].isin(selected_finals)) &
-                (df_full['반'].isin(selected_classes))
-            ]
+            type_filter = df_full['유형'].isin(selected_types) if '유형' in df_full.columns else pd.Series([True] * len(df_full))
+            final_filter = df_full['_final_kind'].isin(final_kinds_to_include) if "_final_kind" in df_full.columns and final_kinds_to_include else pd.Series([True] * len(df_full))
+            class_filter = df_full['반'].isin(selected_classes) if '반' in df_full.columns else pd.Series([True] * len(df_full))
+
+            filtered_df = df_full[type_filter & final_filter & class_filter]
 
             st.divider()
 
@@ -1042,15 +1093,15 @@ if tab9 is not None:
                 st.metric("필터된 학생", len(filtered_df))
 
             with col_stat2:
-                if '최종' in filtered_df.columns:
-                    passed = (filtered_df['최종'] == '합격').sum()
+                if "_final_kind" in filtered_df.columns:
+                    passed = (filtered_df["_final_kind"] == "final").sum()
                     st.metric("합격자", passed)
                 else:
                     st.metric("합격자", 0)
 
             with col_stat3:
-                if len(filtered_df) > 0 and '최종' in filtered_df.columns:
-                    passed = (filtered_df['최종'] == '합격').sum()
+                if len(filtered_df) > 0 and "_final_kind" in filtered_df.columns:
+                    passed = (filtered_df["_final_kind"] == "final").sum()
                     pct = (passed / len(filtered_df) * 100) if len(filtered_df) > 0 else 0
                     st.metric("합격률", f"{pct:.1f}%")
                 else:
@@ -1082,10 +1133,10 @@ if tab9 is not None:
                     st.plotly_chart(fig, use_container_width=True)
 
             with col_viz2:
-                if '최종' in filtered_df.columns:
-                    final_dist = filtered_df['최종'].value_counts().reset_index()
+                if "_final_label" in filtered_df.columns:
+                    final_dist = filtered_df['_final_label'].value_counts().reset_index()
                     final_dist.columns = ['결과', '인원']
-                    final_dist = final_dist[final_dist['결과'] != '']
+                    final_dist = final_dist[final_dist['결과'].isin(['최종 합격', '1차 합격', '2차 합격', '예비', '포기', '불합격', '1차 불합격', '2차 불합격'])]
 
                     if len(final_dist) > 0:
                         fig = px.bar(
@@ -1094,7 +1145,6 @@ if tab9 is not None:
                             y='인원',
                             title="최종 결과 분포",
                             color='결과',
-                            color_discrete_map={'합격': '#1f77b4', '불합격': '#ff7f0e'}
                         )
                         st.plotly_chart(fig, use_container_width=True)
 
@@ -1131,8 +1181,8 @@ if tab10 is not None:
                 }).rename(columns={'성명': '인원'})
 
                 # 최종 합격자 포함 분석
-                if '최종' in school_df.columns:
-                    school_stats['합격'] = school_df[school_df['최종'] == '합격'].groupby('배정학교').size()
+                if "_final_kind" in school_df.columns:
+                    school_stats['합격'] = school_df[school_df['_final_kind'] == 'final'].groupby('배정학교').size()
                     school_stats['합격'] = school_stats['합격'].fillna(0).astype(int)
                     school_stats['합격률(%)'] = (school_stats['합격'] / school_stats['인원'] * 100).round(1)
 
@@ -1823,8 +1873,8 @@ if tab6 is not None:
                 st.metric("👥 전체 학생", len(class_df))
 
             with col2:
-                if '최종' in class_df.columns:
-                    passed = (class_df['최종'] == '합격').sum()
+                if "_final_kind" in class_df.columns:
+                    passed = (class_df["_final_kind"] == "final").sum()
                     st.metric("🎉 합격자", passed)
                 else:
                     st.metric("🎉 합격자", 0)
@@ -1862,10 +1912,10 @@ if tab6 is not None:
                     st.plotly_chart(fig, use_container_width=True)
 
             with col_chart2:
-                if '최종' in class_df.columns:
-                    final_dist = class_df['최종'].value_counts().reset_index()
+                if "_final_label" in class_df.columns:
+                    final_dist = class_df['_final_label'].value_counts().reset_index()
                     final_dist.columns = ['최종결과', '인원']
-                    final_dist = final_dist[final_dist['최종결과'] != '']
+                    final_dist = final_dist[final_dist['최종결과'].isin(['최종 합격', '1차 합격', '2차 합격', '예비', '포기', '불합격', '1차 불합격', '2차 불합격'])]
 
                     if not final_dist.empty:
                         fig = px.bar(
@@ -1873,8 +1923,7 @@ if tab6 is not None:
                             x='최종결과',
                             y='인원',
                             title=f"{selected_class}반 최종 결과",
-                            color='최종결과',
-                            color_discrete_map={'합격': '#1f77b4', '불합격': '#ff7f0e'}
+                            color='최종결과'
                         )
                         st.plotly_chart(fig, use_container_width=True)
 
@@ -1919,8 +1968,8 @@ if tab7 is not None:
 
         # 최종 반영도
         with col3:
-            if not df_full.empty and '최종' in df_full.columns:
-                final_filled = (df_full['최종'] != '').sum()
+            if not df_full.empty and "_final_kind" in df_full.columns:
+                final_filled = (df_full["_final_kind"] != "pending").sum()
                 final_pct = (final_filled / total_students * 100) if total_students > 0 else 0
                 st.metric("✅ 최종 반영도", f"{final_filled}/{total_students}", f"{final_pct:.1f}%")
             else:
@@ -1950,9 +1999,9 @@ if tab7 is not None:
 
         with col_stat2:
             st.write("**최종 결과별 현황**")
-            if not df_full.empty and '최종' in df_full.columns:
-                final_stats = df_full['최종'].value_counts()
-                final_stats = final_stats[final_stats.index != '']  # 빈값 제외
+            if not df_full.empty and "_final_label" in df_full.columns:
+                final_stats = df_full['_final_label'].value_counts()
+                final_stats = final_stats[~final_stats.index.isin(['지원중', ''])]  # 비어있거나 지원중 제외
                 st.bar_chart(final_stats)
 
         with col_stat3:

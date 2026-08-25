@@ -15,10 +15,10 @@ cron (매일 07:30) 또는 수동 실행:
 
 import sys
 import os
+import base64
 import json
 import subprocess
 import hashlib
-import requests
 import time
 from datetime import datetime
 from pathlib import Path
@@ -50,8 +50,28 @@ def load_env_file(path: Path):
 load_env_file(ENV_FILE)
 
 # ── Telegram ─────────────────────────────────────────────────────────────────
-TELEGRAM_BOT_TOKEN = os.getenv("ATTENDANCE_TELEGRAM_TOKEN")
-TELEGRAM_CHAT_ID = os.getenv("ATTENDANCE_TELEGRAM_CHAT_ID")
+# 이 워크스테이션은 api.telegram.org로 직접 나가지 못한다. 발송은 항상
+# mh_bot(Tailscale)을 거친다 — 봇 운영 호스트가 거기고 토큰도 거기 있다.
+MHBOT_HOST = "mh_bot@100.103.20.9"
+
+# 원격이 자기 .env를 읽어 보낸다. 토큰이 네트워크를 건너지도, 원격 프로세스
+# 목록에 뜨지도 않는다. 본문은 stdin으로 받는다.
+_REMOTE_PROG = r"""
+import json, os, sys, urllib.error, urllib.request
+tok, chat = os.getenv("ATTENDANCE_TELEGRAM_TOKEN"), os.getenv("ATTENDANCE_TELEGRAM_CHAT_ID")
+if not tok or not chat:
+    sys.exit("자격증명 없음: mh_bot의 ~/projects/.secrets/.env 확인")
+body = json.dumps({"chat_id": chat, "text": sys.stdin.read(),
+                   "parse_mode": "HTML"}).encode()
+req = urllib.request.Request("https://api.telegram.org/bot%s/sendMessage" % tok,
+                             data=body, headers={"Content-Type": "application/json"})
+try:
+    with urllib.request.urlopen(req, timeout=15) as r:
+        if not json.load(r).get("ok"):
+            sys.exit("Telegram이 거부함")
+except urllib.error.HTTPError as e:
+    sys.exit("HTTP %s: %s" % (e.code, e.read()[:200].decode("utf-8", "replace")))
+"""
 
 # ── Google Sheets ─────────────────────────────────────────────────────────────
 SERVICE_KEY = str(WORKSPACE_ROOT / ".secrets/service_key.json")
@@ -67,21 +87,27 @@ def log(msg: str):
         f.write(line + "\n")
 
 
-def send_telegram(text: str):
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        log("  Telegram 자격증명 누락: ATTENDANCE_TELEGRAM_TOKEN / ATTENDANCE_TELEGRAM_CHAT_ID 확인")
-        return
+def send_telegram(text: str) -> bool:
+    """mh_bot을 거쳐 Telegram으로 보낸다. 실제 성공 여부를 돌려준다.
 
+    프로그램도 본문도 base64로 넘긴다 — 따옴표·줄바꿈·한글이 셸을 거치며
+    깨지지 않는다. ssh의 stdin은 본문 전용이라 프로그램은 인자로 준다.
+    """
+    prog = base64.b64encode(_REMOTE_PROG.encode()).decode()
+    remote = ('set -a; . "$HOME/projects/.secrets/.env" 2>/dev/null; set +a; '
+              f'python3 -c "$(echo {prog} | base64 -d)"')
     try:
-        resp = requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-            json={"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML"},
-            timeout=10,
+        r = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", MHBOT_HOST, remote],
+            input=text, capture_output=True, text=True, timeout=60,
         )
-        if not resp.ok:
-            log(f"  Telegram 실패: {resp.text}")
     except Exception as e:
-        log(f"  Telegram 오류: {e}")
+        log(f"  Telegram 실패 (mh_bot 접속): {e}")
+        return False
+    if r.returncode != 0:
+        log(f"  Telegram 실패: {(r.stderr or r.stdout).strip()[-200:]}")
+        return False
+    return True
 
 
 def is_quota_error(text: str) -> bool:
@@ -861,13 +887,13 @@ def main():
         msg = format_summary(new_snap, changes)
         if errors:
             msg += "\n\n⚠️ <b>오류 발생</b>\n" + "\n".join(f"  · {e}" for e in errors)
-        send_telegram(msg)
-        log("  ✅ 전송 완료")
+        if send_telegram(msg):
+            log("  ✅ 전송 완료")
     elif force and new_snap is None and not dry_run:
         # --force인데 스냅샷 실패 → 오류 알림만
         log("Telegram 오류 알림 전송...")
-        send_telegram("⚠️ 고입 자동 동기화: 스냅샷 조회 실패 (API Quota 초과)\n동기화 자체는 완료됨")
-        log("  ✅ 전송 완료")
+        if send_telegram("⚠️ 고입 자동 동기화: 스냅샷 조회 실패 (API Quota 초과)\n동기화 자체는 완료됨"):
+            log("  ✅ 전송 완료")
     elif not should_notify:
         log("변경 없음 — Telegram 생략")
 
