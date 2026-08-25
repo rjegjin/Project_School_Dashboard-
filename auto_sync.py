@@ -305,6 +305,7 @@ def dashboard_students_from_rows(tracking_rows: list[list[str]]) -> list[dict[st
 
     type: 희망유형 우선, 미존재 시 유형(legacy) fallback
     school: cascade 최종배정학교 > 후기_접수학교 > 전기_접수학교 > 영재고_접수 > 희망학교 > 지원학교
+    applied: 접수 계열 컬럼에서 나왔으면 True (희망학교로 떨어졌으면 False)
     result: 시기 슬롯 결과를 generate_table.result_status로 판정 (합격/불합격/"")
     """
     if not tracking_rows:
@@ -339,11 +340,15 @@ def dashboard_students_from_rows(tracking_rows: list[list[str]]) -> list[dict[st
             continue
 
         # School cascade: 최종배정 > 후기 > 전기 > 영재고 > 희망 > 지원
-        school_val = (
+        # 앞 넷 중 하나가 있으면 실제 접수, 희망학교로 떨어졌으면 아직 접수 전이다.
+        applied_school = (
             _get(row, c_final_assign)
             or _get(row, c_late_school)
             or _get(row, c_early_school)
             or _get(row, c_gifted_school)
+        )
+        school_val = (
+            applied_school
             or _get(row, c_hope_school)
             or _get(row, c_legacy_school)
             or type_val
@@ -376,6 +381,7 @@ def dashboard_students_from_rows(tracking_rows: list[list[str]]) -> list[dict[st
             "type": type_val,
             "school": school_val,
             "result": result,
+            "applied": bool(applied_school),
             "grade": _get(row, c_grade),
             "early_grad": _get(row, c_early).upper() == "O",
         })

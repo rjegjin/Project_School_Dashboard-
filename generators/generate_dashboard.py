@@ -77,6 +77,7 @@ def fetch_from_tracking(year: str):
             "school": st["school"] or st["type"],
             "result": ("합격" if kind in ("final", "assigned")
                        else "불합격" if kind in ("fail", "giveup") else ""),
+            "applied": st.get("applied", False),
             "grade": st.get("grade", ""),
             "early_grad": st.get("early_grad", False),
         })
@@ -111,6 +112,7 @@ def _stat_bar(students) -> str:
     from collections import Counter
     counts = Counter(s["type"] for s in students)
     pass_count = sum(1 for s in students if s["result"] == "합격")
+    applied_count = sum(1 for s in students if s.get("applied"))
 
     type_pills = ""
     for t, cnt in sorted(counts.items(), key=lambda x: -x[1]):
@@ -122,6 +124,8 @@ def _stat_bar(students) -> str:
             {t} {cnt}명
         </button>"""
 
+    applied_html = (f'<span class="text-emerald-600 font-bold">접수 {applied_count}명</span>'
+                    f'<span class="text-gray-400"> · 희망만 {len(students) - applied_count}명</span>')
     pass_html = f' | <span class="text-green-600 font-bold">🎉 {pass_count}명 합격</span>' if pass_count > 0 else ""
 
     return f"""
@@ -130,7 +134,7 @@ def _stat_bar(students) -> str:
             전체 {len(students)}명
         </button>
         {type_pills}
-        <span class="text-sm text-gray-400 ml-2">{pass_html}</span>
+        <span class="text-sm ml-2">{applied_html}{pass_html}</span>
     </div>"""
 
 
@@ -159,6 +163,11 @@ def generate_html(students, title: str, filepath: str, year: str) -> None:
     cards_html = ""
     for s in students:
         gender_cls = "text-blue-600 bg-blue-50" if s["gender"] == "남" else "text-red-500 bg-red-50"
+        # 접수 전이면 희망학교를 대신 보여주는 중이다 — 학교명만 보고 접수한 줄 알면 안 된다.
+        applied = s.get("applied", False)
+        school_cls = "text-gray-900" if applied else "text-gray-400"
+        stage_cls = "text-emerald-600" if applied else "text-gray-400"
+        stage_text = "실제 접수" if applied else "희망 (접수 전)"
         class_label = f"{s['class']}반 {s['num']}번"
         if s.get("early_grad"):
             grade_text = f"{s.get('grade') or '2'}학년"
@@ -168,7 +177,7 @@ def generate_html(students, title: str, filepath: str, year: str) -> None:
             early_badge = ""
         card = f"""
         <div class="student-card bg-white rounded-xl p-5 border {_card_border(s['result'])} transition-all duration-300 shadow-sm flex flex-col justify-between"
-             data-type="{s['type']}">
+             data-type="{s['type']}" data-applied="{'1' if applied else '0'}">
             <div>
                 <div class="flex justify-between items-start mb-3">
                     <div>
@@ -179,7 +188,8 @@ def generate_html(students, title: str, filepath: str, year: str) -> None:
                 </div>
                 <div class="mb-4">
                     {_type_badge(s['type'])}
-                    <div class="text-gray-900 font-bold text-base mt-1 leading-tight">{s['school']}</div>
+                    <div class="{school_cls} font-bold text-base mt-1 leading-tight">{s['school']}</div>
+                    <div class="{stage_cls} text-[10px] font-semibold mt-0.5">{stage_text}</div>
                 </div>
             </div>
             <div class="pt-3 border-t border-gray-100">
