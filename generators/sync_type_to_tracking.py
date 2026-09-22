@@ -186,6 +186,21 @@ def detect_slots(row: list[str]) -> dict[str, dict]:
     return slots
 
 
+def early_type(slots: dict[str, dict]) -> str:
+    """전기_유형. 전기 슬롯에 접수한 학교가 있으면 그 유형이 이긴다.
+
+    영재고 전형도 전기다. 전기 슬롯이 비어 있는데 영재고 슬롯에 기록이
+    있으면 전기_유형은 영재고로 유지한다 — 합격했든(더 갈 곳이 없다),
+    불합격 후 다음 지원이 아직 없든 그 학생의 전기 전형은 영재고였다.
+    다음 지원(과학고 등)이 전기 슬롯에 들어오면 그때 그쪽으로 넘어간다.
+    """
+    hit = classify_school(slots.get("전기", {}).get("school", "").split(",")[0])
+    if hit:
+        return hit
+    gifted = slots.get("영재고", {})
+    return "영재고" if (gifted.get("school") or gifted.get("result")) else ""
+
+
 def load_class_sources(ss) -> list[SourceStudent]:
     class_titles = [
         sht.title.strip()
@@ -486,7 +501,7 @@ def main() -> int:
                 "영재고_접수": gifted.get("school", ""),
                 "영재고_결과": gifted.get("result", ""),
                 "전기_접수학교": early.get("school", ""),
-                "전기_유형": classify_school(early.get("school", "").split(",")[0]),
+                "전기_유형": early_type(slots),
                 "전기_결과": early.get("result", ""),
                 "후기_접수학교": late.get("school", ""),
                 "후기_유형": classify_school(late.get("school", "").split(",")[0]),

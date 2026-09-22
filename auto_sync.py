@@ -2,7 +2,7 @@
 """
 고입 진학현황 자동 동기화 & 알림 시스템
 
-cron (매일 07:30) 또는 수동 실행:
+cron (매일 08:00 / 16:00) 또는 수동 실행:
   $WORKSPACE_DIR/unified_venv/bin/python auto_sync.py [--force] [--dry-run]
 
 단계:
