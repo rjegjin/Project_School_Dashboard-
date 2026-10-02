@@ -16,6 +16,7 @@ import paramiko
 # 고쳐졌을 때 조용히 어긋난다 — 2026-08 한과영 사고가 정확히 그렇게 났다.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "generators"))
 from generate_table import result_status as _result_status  # noqa: E402
+from submission_status import fetch_submission  # noqa: E402
 
 
 # ==========================================
@@ -136,6 +137,23 @@ def load_2026_progress_data():
         return _norm_class(pd.DataFrame(progress_data[1:], columns=progress_data[0]))
     except Exception as e:
         return pd.DataFrame()
+
+@st.cache_data(ttl=300)
+def load_2026_schedule():
+    """'일정' 시트(읽기 전용). 실패하면 예외 → 호출부가 ANNUAL_WORKFLOW.md로 폴백."""
+    ss = get_sheets_client().open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
+    v = ss.worksheet("일정").get_all_values()
+    df = pd.DataFrame(v[1:], columns=v[0])
+    df = df[df["구분"].str.strip() != ""].copy()
+    for c in ("시작일", "종료일"):  # '2026-05-06(수)' → 날짜
+        df[c + "_dt"] = pd.to_datetime(df[c].str.extract(r"(\d{4}-\d{2}-\d{2})")[0], errors="coerce")
+    return df
+
+@st.cache_data(ttl=300)
+def load_2026_submission():
+    """반별 제출 현황 (집계 기준은 submission_status.py 참고)."""
+    ss = get_sheets_client().open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
+    return fetch_submission(ss)
 
 def load_2025_final_results():
     """2025 최종 합불 시트에서 합격자 정보 추출"""
@@ -523,19 +541,18 @@ with st.sidebar:
 # 탭 구성
 # ==========================================
 if data_year == "2026 (실시간)":
-    (tab0, tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10,
-     tab12, tab11) = st.tabs([  # 13개 탭
+    (tab0, tab1, tab_submit, tab2, tab3, tab4, tab5, tab6, tab7, tab9,
+     tab12, tab11) = st.tabs([  # 12개 탭 (동기화+검증=tab7, 필터+학교 분석=tab9로 통합)
         "📅 연간 일정",
         "📈 전체 현황",
+        "📬 제출 현황",
         "🎯 전기고",
         "🍂 후기고",
         "📊 심층 분석",
         "🔍 학생 조회",
         "📊 반별 현황",
-        "🔄 동기화 상태",
-        "📋 데이터 검증",
-        "📈 필터링 분석",
-        "🎓 학교 분석",
+        "🩺 데이터 상태",
+        "🎓 필터·학교 분석",
         "📝 학생부 점검",
         "🔧 관리 도구"
     ])
@@ -549,22 +566,99 @@ else:
         "📊 심층 분석",
         "🔧 관리 도구"
     ])
-    tab5 = tab6 = tab7 = tab8 = tab9 = tab10 = tab12 = tab_progress = None
+    tab5 = tab6 = tab7 = tab9 = tab12 = tab_submit = tab_progress = None
 
 # ──────────────────────────────────────────
 # TAB 0: 연간 일정
 # ──────────────────────────────────────────
-with tab0:
-    # 마크다운 파일 읽기
+def _show_workflow_md():
+    """ANNUAL_WORKFLOW.md 표시 (시트 실패 시 폴백이자 아래쪽 참고 문서)."""
     workflow_file = os.path.join(PROJECT_ROOT, "ANNUAL_WORKFLOW.md")
     try:
         with open(workflow_file, 'r', encoding='utf-8') as f:
-            workflow_content = f.read()
-        st.markdown(workflow_content)
+            st.markdown(f.read())
     except FileNotFoundError:
         st.error(f"❌ 파일을 찾을 수 없습니다: {workflow_file}")
     except Exception as e:
         st.error(f"❌ 파일 읽기 오류: {e}")
+
+
+def _dday_label(start, end, today):
+    if pd.isna(start):
+        return "-"
+    if start > today:
+        return f"D-{(start - today).days}"
+    if pd.notna(end) and end >= today:
+        return "진행 중" if start < today else "D-day"
+    return "지난 일정"
+
+
+def _render_schedule(sched):
+    today = pd.Timestamp.now(tz="Asia/Seoul").tz_localize(None).normalize()
+    sched = sched.copy()
+    sched["D-day"] = [_dday_label(a, b, today) for a, b in zip(sched["시작일_dt"], sched["종료일_dt"])]
+    sched["기간"] = [a if a == b else f"{a} ~ {b}" for a, b in zip(sched["시작일"], sched["종료일"])]
+    sched["시각"] = [f"{a}~{b}".strip("~") for a, b in zip(sched["시작시각"], sched["종료시각"])]
+    sched["링크"] = sched["장소/링크"].where(sched["장소/링크"].str.startswith("http"), None)
+    sched["장소"] = sched["장소/링크"].where(~sched["장소/링크"].str.startswith("http"), "")
+    sched["확정도"] = sched["확정도"].where(sched["확정도"] == "공식", "⚠️ " + sched["확정도"] + " (미확정)")
+    sched["_low"] = ~sched["확정도"].eq("공식")
+
+    # ── 다가오는 일정: 완료가 아닌 것 중 아직 끝나지 않은 것, 시작일 가까운 순
+    todo = sched[(sched["상태"].str.strip() != "완료") & (sched["종료일_dt"] >= today)]
+    todo = todo.sort_values(["시작일_dt", "종료일_dt"])
+    st.subheader("⏰ 다가오는 일정")
+    if todo.empty:
+        st.info("예정된 일정이 없습니다.")
+    for _, r in todo.head(5).iterrows():
+        with st.container(border=True):
+            c1, c2 = st.columns([1, 5])
+            c1.metric("D-day", r["D-day"])
+            c2.markdown(f"**{r['구분']} · {r['대상']} · {r['단계']}**  ({r['시기']})")
+            c2.caption(f"{r['기간']}" + (f"  {r['시각']}" if r["시각"] else "")
+                       + (f"  |  {r['장소']}" if r["장소"] else "")
+                       + (f"  |  {r['비고']}" if r["비고"] else "")
+                       + ("  |  ⚠️ 언론 등 비공식 출처 — 요강 확인" if r["_low"] else ""))
+            if r["링크"]:
+                c2.markdown(f"[링크 열기]({r['링크']})")
+    if len(todo) > 5:
+        st.caption(f"외 {len(todo) - 5}건은 아래 전체 표에서 확인하세요.")
+
+    # ── 전체 표
+    st.subheader("🗓️ 전체 일정")
+    f1, f2, f3 = st.columns([2, 2, 1])
+    kinds = f1.multiselect("구분", list(dict.fromkeys(sched["구분"])), key="sch_kind")
+    terms = f2.multiselect("시기", list(dict.fromkeys(sched["시기"])), key="sch_term")
+    show_done = f3.checkbox("완료 포함", value=True, key="sch_done")
+    view = sched.sort_values(["시작일_dt", "종료일_dt"])
+    if kinds:
+        view = view[view["구분"].isin(kinds)]
+    if terms:
+        view = view[view["시기"].isin(terms)]
+    if not show_done:
+        view = view[view["상태"].str.strip() != "완료"]
+    cols = ["D-day", "구분", "시기", "대상", "단계", "기간", "시각", "장소", "링크", "상태", "확정도", "비고"]
+    low = (view["_low"] & (view["상태"].str.strip() != "완료")).to_numpy()  # 끝난 일정은 강조 안 함
+    st.dataframe(
+        view[cols].style.apply(
+            lambda c: ["background-color:#fff3cd;color:#664d03" if x else "" for x in low], axis=0),
+        hide_index=True, use_container_width=True,
+        column_config={"링크": st.column_config.LinkColumn("링크", display_text="열기")})
+    st.caption(f"{len(view)}건 표시 · ⚠️ 노란 행은 아직 안 끝난 일정 중 확정도가 낮은 것(언론 보도 등) · 시트 '일정' 기준, 5분 캐시")
+
+
+with tab0:
+    try:
+        _sched = load_2026_schedule()
+        if _sched.empty:
+            raise ValueError("'일정' 시트가 비어 있음")
+    except Exception as e:
+        st.warning(f"⚠️ '일정' 시트를 읽지 못해 연간 업무 절차 문서로 대체합니다. ({e})")
+        _show_workflow_md()
+    else:
+        _render_schedule(_sched)
+        with st.expander("연간 업무 절차 (문서)"):
+            _show_workflow_md()
 
 # ──────────────────────────────────────────
 # TAB 1: 전체 현황
@@ -643,6 +737,47 @@ with tab1:
         st.warning("불러올 데이터가 없습니다.")
 
 # ──────────────────────────────────────────
+# TAB 제출 현황: 반별 설문 제출 (📌 메인 시트 표와 같은 기준)
+# ──────────────────────────────────────────
+if tab_submit is not None:
+    with tab_submit:
+        st.header("📬 제출 현황")
+        try:
+            sub_df, miss_df = load_2026_submission()
+        except Exception as e:
+            sub_df = None
+            st.error(f"제출 현황을 읽지 못했습니다: {e}")
+        if sub_df is not None:
+            tot = sub_df.iloc[-1]
+            cls = sub_df.iloc[:-1].copy()
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("전체 학생", f"{tot['전체 학생']}명")
+            c2.metric("제출완료", f"{tot['제출완료']}명")
+            c3.metric("미제출", f"{tot['미제출']}명", f"무응답 {tot['무응답']}명" if tot["무응답"] else None, delta_color="off")
+            c4.metric("제출률", f"{tot['제출률'] * 100:.2f}%")
+
+            cls["제출률(%)"] = (cls["제출률"] * 100).round(2)
+            fig = px.bar(cls, x="반", y="제출률(%)", range_y=[0, 100], text="제출률(%)",
+                         title="반별 제출률", color="제출률(%)",
+                         color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f'])
+            fig.update_layout(coloraxis_showscale=False)
+            st.plotly_chart(fig, use_container_width=True)
+
+            st.subheader("반별 표")
+            st.dataframe(sub_df.assign(**{"제출률": (sub_df["제출률"] * 100).map("{:.2f}%".format)}),
+                         hide_index=True, use_container_width=True)
+
+            st.subheader("미제출 학생 명단")
+            pick = st.multiselect("반 선택 (비워두면 전체)", list(cls["반"]), key="sub_class")
+            lst = miss_df[miss_df["반"].isin(pick)] if pick else miss_df
+            if lst.empty:
+                st.success("✅ 미제출 학생이 없습니다.")
+            else:
+                st.caption(f"{len(lst)}명 (상태 '무응답' = 이름은 있는데 제출여부가 비어 있는 행)")
+                st.dataframe(lst, hide_index=True, use_container_width=True)
+            st.caption("출처: 반별 시트(301~314)의 제출여부(AC열) · 시트 '📌 메인'의 제출 현황 표와 같은 기준 · 5분 캐시")
+
+# ──────────────────────────────────────────
 # TAB 2: 전기고
 # ──────────────────────────────────────────
 with tab2:
@@ -712,7 +847,7 @@ with tab3:
     st.header("🍂 후기고 진학현황 (기준: 접수 우선, 미접수는 희망)")
     
     if not df.empty and '유형' in df.columns:
-        late_types = ['자사고', '외고/국제고', '일반고', '비평준화고']
+        late_types = ['자사고', '외고/국제고', '일반고', '비평준화고', '기타/대안']
         late_df = df[df['유형'].isin(late_types)]
         
         col1, col2, col3 = st.columns(3)
@@ -887,9 +1022,10 @@ if tab12 is not None:
 # ──────────────────────────────────────────
 # TAB 8: 데이터 검증 리포트
 # ──────────────────────────────────────────
-if tab8 is not None:
-    with tab8:
-        st.header("📋 데이터 검증 리포트")
+if tab7 is not None:
+    with tab7:
+        st.header("🩺 데이터 상태 (동기화·검증)")
+        st.caption("입시_트래킹이 정상인지 한 화면에서 본다: 누락·중복·오류 → 품질 점수 → 분포(동기화 확인용).")
 
         if not df_full.empty:
             # 1. 누락된 정보 현황
@@ -955,7 +1091,7 @@ if tab8 is not None:
 
             # 유형 오류
             if '유형' in df_full.columns:
-                valid_types = ['영재고', '과학고', '예술고', '예술계고', '특성화고', '자사고', '외고', '국제고', '외고/국제고', '일반고', '비평준화고']
+                valid_types = ['영재고', '과학고', '예술고', '예술계고', '특성화고', '자사고', '외고', '국제고', '외고/국제고', '일반고', '비평준화고', '기타/대안']
                 invalid_types = df_full[~df_full['유형'].isin(valid_types + [''])]
                 if len(invalid_types) > 0:
                     st.error(f"❌ 유형 오류: {len(invalid_types)}명")
@@ -1001,7 +1137,8 @@ if tab8 is not None:
                 if isinstance(filled_count, bool):
                     filled_count = total_students if filled_count else 0
                 pct = (filled_count / total_students * 100) if total_students > 0 else 0
-                quality_checks.append({'항목': check_name, '완성도(%)': round(pct, 1)})
+                quality_checks.append({'항목': check_name, '완성도(%)': round(pct, 1),
+                                       '입력': f"{filled_count}/{total_students}"})
 
             quality_df = pd.DataFrame(quality_checks)
             overall_score = quality_df['완성도(%)'].mean()
@@ -1013,7 +1150,8 @@ if tab8 is not None:
                 title=f"데이터 품질 점수 (평균: {overall_score:.1f}%)",
                 range_y=[0, 100],
                 color='완성도(%)',
-                color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f']
+                color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f'],
+                text='입력'
             )
             st.plotly_chart(fig, use_container_width=True)
 
@@ -1030,12 +1168,32 @@ if tab8 is not None:
         else:
             st.warning("⚠️ 데이터가 없습니다.")
 
+        # 구 '동기화 상태' 탭의 분포 차트 (품질 평가·반영도 지표는 위 '데이터 품질 점수'와 같아 제거)
+        if not df_full.empty:
+            with st.expander("📈 현황 분포 (동기화 확인용)"):
+                st.metric("📊 입시_트래킹", f"{len(df_full)}명", "총 학생 수")
+                col_stat1, col_stat2, col_stat3 = st.columns(3)
+                with col_stat1:
+                    st.write("**지원 유형별 현황**")
+                    if '유형' in df_full.columns:
+                        st.bar_chart(df_full['유형'].value_counts())
+                with col_stat2:
+                    st.write("**최종 결과별 현황**")
+                    if "_final_label" in df_full.columns:
+                        final_stats = df_full['_final_label'].value_counts()
+                        st.bar_chart(final_stats[~final_stats.index.isin(['지원중', ''])])
+                with col_stat3:
+                    st.write("**배정학교 타입별 현황**")
+                    if '배정학교타입' in df_full.columns:
+                        type_stats = df_full['배정학교타입'].value_counts()
+                        st.bar_chart(type_stats[type_stats.index != ''])
+
 # ──────────────────────────────────────────
-# TAB 9: 필터링 분석
+# TAB 9: 필터·학교 분석 (필터링 분석 + 학교 분석)
 # ──────────────────────────────────────────
 if tab9 is not None:
     with tab9:
-        st.header("📈 필터링 분석")
+        st.header("🎓 필터·학교 분석")
 
         if not df_full.empty:
             st.subheader("🔍 필터 조건 선택")
@@ -1153,7 +1311,7 @@ if tab9 is not None:
             # 필터된 학생 목록
             st.subheader("📋 필터된 학생 목록")
 
-            display_cols = ['반', '번호', '성명', '성별', '유형', '1차', '2차', '최종']
+            display_cols = ['반', '번호', '성명', '성별', '유형', '지원학교', '_final_label', '1차', '2차', '최종']
             available_cols = [col for col in display_cols if col in filtered_df.columns]
 
             st.dataframe(
@@ -1167,13 +1325,20 @@ if tab9 is not None:
 # ──────────────────────────────────────────
 # TAB 10: 학교 분석
 # ──────────────────────────────────────────
-if tab10 is not None:
-    with tab10:
-        st.header("🎓 학교별 합격 분석")
+if tab9 is not None:
+    with tab9:
+        st.divider()
+        st.subheader("🎓 학교별 현황")
 
-        if not df_full.empty and '배정학교' in df_full.columns:
-            # 배정 학교 통계
-            school_df = df_full[df_full['배정학교'] != ''].copy()
+        # 2026 입시_트래킹에는 '배정학교' 열이 없다(최종배정 전) → 지원학교(최종배정>접수>희망)로 대체
+        _sc = '배정학교' if '배정학교' in df_full.columns else '지원학교'
+        if _sc == '지원학교':
+            st.caption("2026은 최종 배정 전이라 지원학교(최종배정 > 후기 > 전기 > 영재고 접수 > 희망) 기준입니다.")
+
+        if not df_full.empty and _sc in df_full.columns:
+            # 학교 통계
+            school_df = df_full[df_full[_sc] != ''].copy()
+            school_df['배정학교'] = school_df[_sc]
 
             if len(school_df) > 0:
                 school_stats = school_df.groupby('배정학교').agg({
@@ -1946,117 +2111,6 @@ if tab6 is not None:
 # ──────────────────────────────────────────
 # TAB 7: 동기화 상태
 # ──────────────────────────────────────────
-if tab7 is not None:
-    with tab7:
-        st.header("🔄 동기화 상태 & 데이터 현황")
-
-        col1, col2, col3, col4 = st.columns(4)
-
-        # 입시_트래킹 현황
-        with col1:
-            total_students = len(df_full) if not df_full.empty else 0
-            st.metric("📊 입시_트래킹", f"{total_students}명", "총 학생 수")
-
-        # 유형 반영도
-        with col2:
-            if not df_full.empty and '유형' in df_full.columns:
-                type_filled = (df_full['유형'] != '').sum()
-                type_pct = (type_filled / total_students * 100) if total_students > 0 else 0
-                st.metric("📋 유형 반영도", f"{type_filled}/{total_students}", f"{type_pct:.1f}%")
-            else:
-                st.metric("📋 유형 반영도", "0/0", "0.0%")
-
-        # 최종 반영도
-        with col3:
-            if not df_full.empty and "_final_kind" in df_full.columns:
-                final_filled = (df_full["_final_kind"] != "pending").sum()
-                final_pct = (final_filled / total_students * 100) if total_students > 0 else 0
-                st.metric("✅ 최종 반영도", f"{final_filled}/{total_students}", f"{final_pct:.1f}%")
-            else:
-                st.metric("✅ 최종 반영도", "0/0", "0.0%")
-
-        # 배정학교 반영도
-        with col4:
-            if not df_full.empty and '배정학교' in df_full.columns:
-                school_filled = (df_full['배정학교'] != '').sum()
-                school_pct = (school_filled / total_students * 100) if total_students > 0 else 0
-                st.metric("🏫 배정학교 반영도", f"{school_filled}/{total_students}", f"{school_pct:.1f}%")
-            else:
-                st.metric("🏫 배정학교 반영도", "0/0", "0.0%")
-
-        st.divider()
-
-        # 상세 통계
-        st.subheader("📈 상세 통계")
-
-        col_stat1, col_stat2, col_stat3 = st.columns(3)
-
-        with col_stat1:
-            st.write("**지원 유형별 현황**")
-            if not df_full.empty and '유형' in df_full.columns:
-                type_stats = df_full['유형'].value_counts()
-                st.bar_chart(type_stats)
-
-        with col_stat2:
-            st.write("**최종 결과별 현황**")
-            if not df_full.empty and "_final_label" in df_full.columns:
-                final_stats = df_full['_final_label'].value_counts()
-                final_stats = final_stats[~final_stats.index.isin(['지원중', ''])]  # 비어있거나 지원중 제외
-                st.bar_chart(final_stats)
-
-        with col_stat3:
-            st.write("**배정학교 타입별 현황**")
-            if not df_full.empty and '배정학교타입' in df_full.columns:
-                type_stats = df_full['배정학교타입'].value_counts()
-                type_stats = type_stats[type_stats.index != '']  # 빈값 제외
-                st.bar_chart(type_stats)
-
-        st.divider()
-
-        # 데이터 품질 평가
-        st.subheader("🎯 데이터 품질 평가")
-
-        overall_pct = 0
-        metrics = []
-
-        if not df_full.empty:
-            total = len(df_full)
-
-            # 각 항목별 완성도
-            checks = {
-                '유형': '유형' in df_full.columns,
-                '최종': '최종' in df_full.columns,
-                '배정학교': '배정학교' in df_full.columns,
-            }
-
-            for name, exists in checks.items():
-                if exists:
-                    filled = (df_full[name] != '').sum()
-                    pct = (filled / total * 100)
-                    metrics.append({'항목': name, '완성도(%)': round(pct, 1)})
-
-            if metrics:
-                metrics_df = pd.DataFrame(metrics)
-                overall_pct = metrics_df['완성도(%)'].mean()
-
-                fig = px.bar(
-                    metrics_df,
-                    x='항목',
-                    y='완성도(%)',
-                    title=f"데이터 완성도 (평균: {overall_pct:.1f}%)",
-                    range_y=[0, 100],
-                    color_discrete_sequence=['#1f77b4']
-                )
-                st.plotly_chart(fig, use_container_width=True)
-
-                # 품질 등급
-                if overall_pct >= 80:
-                    st.success(f"✅ 우수 (≥80%): {overall_pct:.1f}%")
-                elif overall_pct >= 60:
-                    st.info(f"⚠️ 보통 (60-80%): {overall_pct:.1f}%")
-                else:
-                    st.warning(f"❌ 부족 (<60%): {overall_pct:.1f}%")
-
 # ──────────────────────────────────────────
 # TAB 8: 입시 진행 현황 (기존)
 # ──────────────────────────────────────────
@@ -2203,7 +2257,7 @@ with col1:
                     if not early_df.empty:
                         early_df.to_excel(writer, index=False, sheet_name='전기고')
                     
-                    late_types = ['자사고', '외고/국제고', '일반고', '비평준화고']
+                    late_types = ['자사고', '외고/국제고', '일반고', '비평준화고', '기타/대안']
                     late_df = df[df['유형'].isin(late_types)]
                     if not late_df.empty:
                         late_df.to_excel(writer, index=False, sheet_name='후기고')
