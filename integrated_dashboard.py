@@ -56,6 +56,36 @@ def _norm_class(df):
         df["반"] = df["반"].astype(str).str.strip().str.lstrip("0").replace("", pd.NA).fillna(df["반"])
     return df
 
+# 지원 유형 분포 공용: 논리 순서·고정 색·'인원(비율)' 라벨. 빈 값은 표시 직전에만 "미입력"으로 바꾼다
+# (df["유형"] 자체는 검증·전기/후기 판정이 빈 값에 의존하므로 건드리지 않는다).
+TYPE_ORDER = ["영재고", "과학고", "예술계고", "특성화고", "자사고", "외고/국제고", "일반고", "기타/대안"]
+TYPE_COLORS = {"영재고": "#6a51a3", "과학고": "#1f77b4", "예술계고": "#e377c2", "특성화고": "#2ca02c",
+               "자사고": "#ff7f0e", "외고/국제고": "#d62728", "일반고": "#8c564b", "기타/대안": "#bcbd22",
+               "미입력": "#b0b0b0"}
+
+def _type_dist(df, col="유형"):
+    """-> DataFrame[유형, 인원, 비율(%), 라벨]. 순서: TYPE_ORDER → 그 밖의 값 → 미입력. 0명 유형은 뺀다."""
+    s = df[col].fillna("").astype(str).str.strip().replace("", "미입력")
+    cnt = s.value_counts()
+    order = [t for t in TYPE_ORDER if t in cnt] + sorted(t for t in cnt.index if t not in TYPE_COLORS) \
+        + (["미입력"] if "미입력" in cnt else [])
+    d = pd.DataFrame({"유형": order, "인원": [int(cnt[t]) for t in order]})
+    d["비율"] = (d["인원"] / d["인원"].sum() * 100).round(1)
+    d["라벨"] = d["인원"].astype(str) + "명 (" + d["비율"].astype(str) + "%)"
+    return d
+
+def _type_pie(d, title):
+    fig = px.pie(d, values="인원", names="유형", color="유형", color_discrete_map=TYPE_COLORS, title=title)
+    fig.update_traces(sort=False, texttemplate="%{label}<br>%{value}명 (%{percent:.1%})", textposition="auto")
+    return fig
+
+def _type_bar(d, title):
+    fig = px.bar(d, x="유형", y="인원", color="유형", color_discrete_map=TYPE_COLORS, text="라벨", title=title,
+                 category_orders={"유형": list(d["유형"])})
+    fig.update_traces(textposition="outside", textangle=0, cliponaxis=False)
+    fig.update_layout(showlegend=False)
+    return fig
+
 @st.cache_data(ttl=300)
 def load_2026_data():
     """2026년 데이터 (Google Sheets - 입시_트래킹)"""
@@ -708,23 +738,30 @@ with tab1:
             col1, col2 = st.columns(2)
             
             with col1:
-                type_dist = df['유형'].value_counts()
-                fig = px.pie(
-                    values=type_dist.values,
-                    names=type_dist.index,
-                    title="지원 유형 분포",
-                )
-                st.plotly_chart(fig, use_container_width=True)
-            
+                type_dist = _type_dist(df)
+                st.plotly_chart(_type_pie(type_dist, "지원 유형 분포"), use_container_width=True)
+
             with col2:
-                fig = px.bar(
-                    x=type_dist.index,
-                    y=type_dist.values,
-                    title="유형별 지원자 수",
-                    labels={'x': '유형', 'y': '인원'}
-                )
-                st.plotly_chart(fig, use_container_width=True)
-        
+                st.plotly_chart(_type_bar(type_dist, "유형별 지원자 수"), use_container_width=True)
+
+            # 유형이 비어 있는 학생(희망유형도 접수도 없음) 안내
+            _empty = df[df['유형'].fillna("").astype(str).str.strip() == ""]
+            if len(_empty):
+                st.info(f"유형 미입력 {len(_empty)}명 — 희망유형·접수가 모두 비어 있어 '미입력'으로 표시됩니다.")
+                with st.expander(f"미입력 학생 {len(_empty)}명 (반·번호·성명)"):
+                    _cols = [c for c in ['반', '번호', '성명', '데이터상태', '비고'] if c in _empty.columns]
+                    _show = _empty[_cols].copy()
+                    if tab_submit is not None:  # 2026: 설문 제출 여부 (제출 현황 탭과 같은 집계)
+                        try:
+                            _miss = load_2026_submission()[1]
+                            _st = {(str(r['반']).replace("3-", "").replace("반", ""), str(r['성명']).strip()): r['상태']
+                                   for _, r in _miss.iterrows()}
+                            _show.insert(3, '설문', [_st.get((str(r['반']), str(r['성명']).strip()), '제출완료')
+                                                    for _, r in _empty.iterrows()])
+                        except Exception:
+                            pass
+                    st.dataframe(_show, hide_index=True, use_container_width=True)
+
         st.divider()
         
         # 데이터 테이블
@@ -1279,16 +1316,7 @@ if tab9 is not None:
 
             with col_viz1:
                 if '유형' in filtered_df.columns:
-                    type_dist = filtered_df['유형'].value_counts().reset_index()
-                    type_dist.columns = ['유형', '인원']
-
-                    fig = px.pie(
-                        type_dist,
-                        values='인원',
-                        names='유형',
-                        title="지원 유형 분포"
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
+                    st.plotly_chart(_type_pie(_type_dist(filtered_df), "지원 유형 분포"), use_container_width=True)
 
             with col_viz2:
                 if "_final_label" in filtered_df.columns:
@@ -2065,16 +2093,7 @@ if tab6 is not None:
 
             with col_chart1:
                 if '유형' in class_df.columns and not class_df['유형'].isna().all():
-                    type_dist = class_df['유형'].value_counts().reset_index()
-                    type_dist.columns = ['지원유형', '인원']
-
-                    fig = px.pie(
-                        type_dist,
-                        values='인원',
-                        names='지원유형',
-                        title=f"{selected_class}반 지원 유형 분포"
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
+                    st.plotly_chart(_type_pie(_type_dist(class_df), f"{selected_class}반 지원 유형 분포"), use_container_width=True)
 
             with col_chart2:
                 if "_final_label" in class_df.columns:
