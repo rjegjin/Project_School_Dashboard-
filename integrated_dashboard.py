@@ -63,6 +63,15 @@ TYPE_COLORS = {"영재고": "#6a51a3", "과학고": "#1f77b4", "예술계고": "
                "자사고": "#ff7f0e", "외고/국제고": "#d62728", "일반고": "#8c564b", "기타/대안": "#bcbd22",
                "미입력": "#b0b0b0"}
 
+def split_early(df):
+    """-> (3학년 df, 조기졸업(2학년) df). 기준은 조기졸업여부=='O' 하나뿐이다.
+    왜 '학년 != 3'이 아닌가: 학년이 빈 행이 조용히 사라지면 데이터 오류가 가려진다 —
+    조기졸업은 sync_type_to_tracking 이 명시 플래그로 쓰는 값이라 그것만 믿는다."""
+    if "조기졸업여부" not in df.columns:
+        return df, df.iloc[0:0]
+    m = df["조기졸업여부"].astype(str).str.strip() == "O"
+    return df[~m].copy(), df[m].copy()
+
 def _type_dist(df, col="유형"):
     """-> DataFrame[유형, 인원, 비율(%), 라벨]. 순서: TYPE_ORDER → 그 밖의 값 → 미입력. 0명 유형은 뺀다."""
     s = df[col].fillna("").astype(str).str.strip().replace("", "미입력")
@@ -484,10 +493,11 @@ with st.sidebar:
     
     # 데이터 로드
     if data_year == "2026 (실시간)":
-        df = load_2026_data()
+        df, df_early = split_early(load_2026_data())  # 조기졸업(2학년)은 3학년 집계와 분리
         data_source = "Google Sheets - 입시_트래킹"
     else:
         df = load_2025_data()
+        df_early = pd.DataFrame()
 
         # 최종 결과 병합 상태 확인
         has_final_from_sheet = '최종결과' in df.columns and (df['최종결과'] == '합격').sum() > 0
@@ -540,21 +550,15 @@ with st.sidebar:
     if not df.empty and '반' in df.columns:
         classes = sorted(df['반'].dropna().unique())
 
-        # Default: 5반 (또는 첫 번째 반)
-        default_class = []
-        if '5' in classes:
-            default_class = ['5']
-        elif len(classes) > 0:
-            default_class = [classes[0]]
-
+        # 기본값은 전체 반 — 일부만 보려면 사용자가 ✕로 줄인다 (비우면 전체와 동일)
         selected_class = st.multiselect(
             "반 선택 (비워두면 전체)",
             classes,
-            default=default_class
+            default=classes
         )
 
         # 필터 적용 (선택된 반이 있을 때만)
-        if selected_class:
+        if selected_class and len(selected_class) < len(classes):
             df = df[df['반'].isin(selected_class)]
             filter_info = f"{', '.join(str(c) for c in selected_class)}반"
         else:
@@ -739,10 +743,10 @@ with tab1:
             
             with col1:
                 type_dist = _type_dist(df)
-                st.plotly_chart(_type_pie(type_dist, "지원 유형 분포"), use_container_width=True)
+                st.plotly_chart(_type_pie(type_dist, "지원 유형 분포"), use_container_width=True, key="ov_type_pie")
 
             with col2:
-                st.plotly_chart(_type_bar(type_dist, "유형별 지원자 수"), use_container_width=True)
+                st.plotly_chart(_type_bar(type_dist, "유형별 지원자 수"), use_container_width=True, key="ov_type_bar")
 
             # 유형이 비어 있는 학생(희망유형도 접수도 없음) 안내
             _empty = df[df['유형'].fillna("").astype(str).str.strip() == ""]
@@ -772,6 +776,17 @@ with tab1:
         st.dataframe(display_df, use_container_width=True, height=400)
     else:
         st.warning("불러올 데이터가 없습니다.")
+
+    # 조기졸업(2학년): 3학년 숫자와 합치지 않고 따로 보여준다. 0명이면 숨김.
+    if not df_early.empty:
+        st.divider()
+        st.subheader("🎓 조기졸업 지원 (2학년)")
+        st.metric("조기졸업 지원 인원", f"{len(df_early)}명", help="3학년 집계에 포함되지 않음")
+        _ec = [c for c in ['학년', '반', '번호', '성명', '유형', '지원학교', '영재고_결과', '전기_결과',
+                           '후기_결과', '_final_label', '데이터상태'] if c in df_early.columns]
+        st.dataframe(df_early[_ec].rename(columns={'유형': '희망·접수 유형', '지원학교': '희망·접수 학교',
+                                                   '_final_label': '최종 상태'}),
+                     hide_index=True, use_container_width=True)
 
 # ──────────────────────────────────────────
 # TAB 제출 현황: 반별 설문 제출 (📌 메인 시트 표와 같은 기준)
@@ -1316,7 +1331,7 @@ if tab9 is not None:
 
             with col_viz1:
                 if '유형' in filtered_df.columns:
-                    st.plotly_chart(_type_pie(_type_dist(filtered_df), "지원 유형 분포"), use_container_width=True)
+                    st.plotly_chart(_type_pie(_type_dist(filtered_df), "지원 유형 분포"), use_container_width=True, key="flt_type_pie")
 
             with col_viz2:
                 if "_final_label" in filtered_df.columns:
@@ -1987,13 +2002,17 @@ if tab5 is not None:
             search_name = st.text_input("📝 학생 이름 검색", placeholder="예: 강은서")
 
             if search_name:
-                results = df_full[df_full['성명'].str.contains(search_name, na=False)]
+                # 조기졸업(2학년)도 검색은 되되 '2학년(조기졸업)' 표시를 붙인다
+                results = pd.concat([df_full, df_early])
+                results = results[results['성명'].str.contains(search_name, na=False)]
 
                 if len(results) > 0:
                     st.success(f"✅ {len(results)}명의 학생을 찾았습니다.")
 
                     for idx, (_, student) in enumerate(results.iterrows(), 1):
                         with st.container():
+                            if student.get('조기졸업여부') == 'O':
+                                st.caption("🎓 2학년(조기졸업) — 3학년 집계에 포함되지 않음")
                             col1, col2, col3, col4 = st.columns(4)
 
                             with col1:
