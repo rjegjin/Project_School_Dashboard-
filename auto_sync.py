@@ -461,6 +461,14 @@ def generate_special_report_from_rows(
     return True
 
 
+def _split_early(header: list[str], rows: list[list[str]]):
+    """(3학년 행, 조기졸업 2학년 행). 조기졸업은 3학년 집계에 섞지 않고 따로 센다."""
+    col = _col(header, "조기졸업여부")
+    early = [r for r in rows if _get(r, col).upper() in ("O", "○", "예", "1", "TRUE")]
+    ids = {id(r) for r in early}
+    return [r for r in rows if id(r) not in ids], early
+
+
 def snapshot_from_rows(
     tracking_rows: list[list[str]],
     special_rows: list[list[str]] | None = None,
@@ -469,7 +477,8 @@ def snapshot_from_rows(
         return {}
 
     header = tracking_rows[0]
-    data_rows = [r for r in tracking_rows[1:] if any(c.strip() for c in r)]
+    data_rows, early_rows = _split_early(
+        header, [r for r in tracking_rows[1:] if any(c.strip() for c in r)])
     type_col = _preferred_col(header, "희망유형", "유형")
     # 배정확정은 진학부가 입력하는 최종배정학교만 인정 — 희망값 fallback 금지
     school_col = _col(header, "최종배정학교")
@@ -514,6 +523,20 @@ def snapshot_from_rows(
             elif kind in ("fail", "giveup"):
                 failed += 1
 
+    # 조기졸업(2학년)은 위 3학년 숫자에 넣지 않고 접수 건별 한 줄로만 남긴다.
+    early_lines: list[str] = []
+    grade_col = _col(header, "학년")
+    for row in early_rows:
+        for sc, rc in slots:
+            school = _get(row, sc) if sc is not None else ""
+            raw = _get(row, rc) if rc is not None else ""
+            if not school and not raw:
+                continue
+            label, _kind = result_status(raw)
+            early_lines.append(
+                f"{_get(row, grade_col) or '2'}학년 {_get(row, cls_col)}반 {_get(row, name_col)} "
+                f"{display_school(school) if school else ''} — {label}".replace("  ", " "))
+
     special_counts: dict[str, int] = {}
     if special_rows:
         sheader = special_rows[0]
@@ -531,6 +554,8 @@ def snapshot_from_rows(
         "no_hope": len(data_rows) - sum(type_counts.values()),
         "passed": [line for _c, _n, line in sorted(passed)],
         "failed": failed,
+        "early_count": len(early_rows),
+        "early": early_lines,
         "types": type_counts,
         "special": special_counts,
         "hash": hashlib.md5(str(tracking_rows).encode()).hexdigest(),
@@ -558,7 +583,7 @@ def fetch_tracking_snapshot() -> dict:
             return {}
 
         header = rows[0]
-        data_rows = [r for r in rows[1:] if any(c.strip() for c in r)]
+        data_rows, _early = _split_early(header, [r for r in rows[1:] if any(c.strip() for c in r)])
 
         type_col = _preferred_col(header, "희망유형", "유형")
         school_col = _col(header, "최종배정학교")
@@ -648,6 +673,12 @@ def detect_changes(old: dict, new: dict) -> list[str]:
     if new_applied != old_applied:
         changes.append(f"실제 접수: {old_applied} → {new_applied} ({new_applied - old_applied:+d}건)")
 
+    old_early, new_early = set(old.get("early", [])), set(new.get("early", []))
+    for line in sorted(new_early - old_early):
+        changes.append(f"🎓 조기졸업: {line}")
+    for line in sorted(old_early - new_early):
+        changes.append(f"↩ 조기졸업 정정: {line}")
+
     old_types = old.get("types", {})
     new_types = new.get("types", {})
     all_types = set(old_types) | set(new_types)
@@ -696,14 +727,20 @@ def format_summary(snap: dict, changes: list[str]) -> str:
     else:
         pass_block = "\n🎉 합격: 아직 없음"
 
+    early_block = ""
+    if snap.get("early_count"):
+        early_list = "\n".join(f"  · {l}" for l in snap.get("early", []))
+        early_block = (f"\n🎓 <b>조기졸업 지원 (2학년·별도 집계) {snap['early_count']}명</b>"
+                       f"{chr(10) + early_list if early_list else ''}")
+
     return f"""🎓 <b>고입 진학현황 자동 동기화</b> ({now})
 
-👥 전체 {total}명{no_hope_txt} · 실제 접수 {applied}건 · 배정확정 {decided}명
+👥 3학년 {total}명{no_hope_txt} · 실제 접수 {applied}건 · 배정확정 {decided}명
 {pass_block}
 ❌ 불합격·포기: {failed}건
 📊 희망 유형별:
 {type_lines or "  (데이터 없음)"}
-{special_block}{change_block}
+{early_block}{special_block}{change_block}
 
 ✅ 동기화 완료"""
 
