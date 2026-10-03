@@ -2256,11 +2256,11 @@ if tab_progress is not None:
             st.subheader("📋 전체 지원 현황")
 
             # 표시할 컬럼 선택
-            display_cols = ['반', '번호', '성명', '성별', '희망유형', '영재고', '전기', '후기', '최종배정', '비고']
+            display_cols = ['학년', '반', '번호', '성명', '성별', '희망유형', '영재고', '전기', '후기', '최종배정', '비고']
             available_cols = [col for col in display_cols if col in progress_df.columns]
 
             st.dataframe(
-                progress_df[available_cols].sort_values(['반', '번호']),
+                progress_df[available_cols].sort_values([c for c in ['학년', '반', '번호'] if c in available_cols], ascending=[c != '학년' for c in ['학년', '반', '번호'] if c in available_cols]),
                 use_container_width=True,
                 hide_index=True
             )

@@ -219,67 +219,11 @@ def fetch_sync_data_with_retry() -> tuple[object, dict[str, object], list[list[s
 
 
 def build_progress_rows(tracking_rows: list[list[str]]) -> list[list[str]]:
-    """입시_트래킹에서 진행현황 10-col 행 생성 (slot-based format).
+    """진행현황 11-col(학년 포함) 행 생성. 로직은 build_progress_from_tracking 하나만 쓴다."""
+    sys.path.insert(0, str(GENERATORS_DIR))
+    import build_progress_from_tracking
 
-    포맷: 반/번호/성명/성별/희망유형/영재고/전기/후기/최종배정/비고
-    - 희망유형이 없거나 모든 slot 비어있으면 행 제외
-    - 각 slot cell = "학교 결과".strip()
-    - 비고 = 데이터상태
-    """
-    if not tracking_rows:
-        return [["반", "번호", "성명", "성별", "희망유형", "영재고", "전기", "후기", "최종배정", "비고"]]
-
-    header = tracking_rows[0]
-    c_cls = _col(header, "반", default=0)
-    c_num = _col(header, "번호", default=1)
-    c_name = _col(header, "성명", "이름", default=2)
-    c_gender = _col(header, "성별", default=3)
-    c_hope_type = _col(header, "희망유형")
-    c_gifted_school = _col(header, "영재고_접수")
-    c_gifted_result = _col(header, "영재고_결과")
-    c_early_school = _col(header, "전기_접수학교")
-    c_late_school = _col(header, "후기_접수학교")
-    c_early_result = _col(header, "전기_결과")
-    c_late_result = _col(header, "후기_결과")
-    c_final_assign = _col(header, "최종배정학교")
-    c_data_status = _col(header, "데이터상태")
-
-    progress_rows = [["반", "번호", "성명", "성별", "희망유형", "영재고", "전기", "후기", "최종배정", "비고"]]
-
-    def slot_cell(school_col: int | None, result_col: int | None, row: list[str]) -> str:
-        """Slot cell = "학교 결과".strip()"""
-        school = _get(row, school_col)
-        result = _get(row, result_col)
-        return f"{school} {result}".strip()
-
-    for row in tracking_rows[1:]:
-        if not _get(row, c_name):
-            continue
-
-        hope_type = _get(row, c_hope_type)
-        gifted = slot_cell(c_gifted_school, c_gifted_result, row)
-        early = slot_cell(c_early_school, c_early_result, row)
-        late = slot_cell(c_late_school, c_late_result, row)
-        assigned = _get(row, c_final_assign)
-
-        # 희망유형 또는 어떤 slot이라도 비어있지 않으면 포함
-        if not (hope_type or gifted or early or late or assigned):
-            continue
-
-        progress_rows.append([
-            _get(row, c_cls),
-            _get(row, c_num),
-            _get(row, c_name),
-            _get(row, c_gender),
-            hope_type,
-            gifted,
-            early,
-            late,
-            assigned,
-            _get(row, c_data_status),
-        ])
-
-    return progress_rows
+    return build_progress_from_tracking.build_progress_rows(tracking_rows)
 
 
 def update_progress_sheet(ss, worksheets: dict[str, object], progress_rows: list[list[str]]) -> None:
@@ -288,8 +232,10 @@ def update_progress_sheet(ss, worksheets: dict[str, object], progress_rows: list
     try:
         progress = worksheets.get("입시 진행 현황") or ss.worksheet("입시 진행 현황")
         progress.clear()
+        if progress.col_count < len(progress_rows[0]):  # 열이 늘면 먼저 격자를 키워야 쓰기가 안 깨진다
+            progress.resize(cols=len(progress_rows[0]))
     except gspread.exceptions.WorksheetNotFound:
-        progress = ss.add_worksheet("입시 진행 현황", rows=5000, cols=10)
+        progress = ss.add_worksheet("입시 진행 현황", rows=5000, cols=11)
 
     progress.update(values=progress_rows, range_name="A1")
 
