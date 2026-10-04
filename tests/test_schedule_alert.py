@@ -42,6 +42,30 @@ def test_deadline_and_warn():
     assert sa.WARN not in sa.select_alerts([ev()], D(2026, 10, 4))[0]["line"]
 
 
+def test_period_rules():
+    p = ev(stage="전·편입학 제한기간", start="2026-10-19", end="2026-12-07", alarms=())
+    assert kinds([p], "2026-10-12") == ["d7"]
+    assert kinds([p], "2026-10-19") == ["d0"]
+    assert kinds([p], "2026-10-18") == []            # 빈 기간형은 D-1 없음
+    assert kinds([p], "2026-10-15") == []
+    line = sa.select_alerts([p], D(2026, 10, 19))[0]["line"]
+    assert "오늘 시작" in line and "(10/19~12/07)" in line
+    q = ev(stage="원서접수", start="2026-10-13", end="2026-10-16", alarms=(7, 1))
+    assert [kinds([q], d) for d in ("2026-10-06", "2026-10-12", "2026-10-13", "2026-10-15", "2026-10-16")] == \
+        [["d7"], ["d1"], ["d0"], ["end1"], ["end0"]]   # 합집합 + 마감 임박 유지
+    s = ev(start="2026-10-11", alarms=())            # 단일일 기본 불변
+    assert [kinds([s], d) for d in ("2026-10-04", "2026-10-10", "2026-10-11")] == [["d7"], ["d1"], ["d0"]]
+
+
+def test_dedupe_twice_a_day(tmp_path):
+    sa.SENT_FILE = tmp_path / "sent.json"
+    p = [ev(stage="기간", start="2026-10-19", end="2026-12-07", alarms=())]
+    calls = []
+    for _ in range(2):  # 08:10 + 16:10 보충 실행
+        assert sa.run(D(2026, 10, 19), False, p, lambda m: calls.append(m) or True) == 0
+    assert len(calls) == 1
+
+
 def test_dedupe_and_send(tmp_path, monkeypatch=None):
     sa.SENT_FILE = tmp_path / "sent.json"
     events, today = [ev()], D(2026, 10, 4)
@@ -58,5 +82,5 @@ def test_dedupe_and_send(tmp_path, monkeypatch=None):
 
 if __name__ == "__main__":
     import tempfile
-    test_rules(); test_deadline_and_warn(); test_dedupe_and_send(Path(tempfile.mkdtemp()))
+    test_rules(); test_deadline_and_warn(); test_period_rules(); test_dedupe_twice_a_day(Path(tempfile.mkdtemp())); test_dedupe_and_send(Path(tempfile.mkdtemp()))
     print("ok")

@@ -2,7 +2,8 @@
 """`일정` 시트 기반 텔레그램 알림 (읽기 전용, 하루 한 통).
 
 규칙
-  - 시작일까지 D-n 이 그 행 '알림(D-)' 목록에 있거나 0(당일)이면 알린다. 비면 기본 7,1.
+  - 단일일: 시작일까지 D-n 이 그 행 '알림(D-)' 목록에 있거나 0(당일)이면 알린다. 비면 기본 7,1.
+  - 기간형(종료>시작): 시작 D-7·D-0 은 항상, 행 '알림(D-)' 값이 있으면 합집합(비면 D-1 없음).
   - 단계=원서접수 이고 종료일 > 시작일이면 마감 임박(종료일 D-1·D-0)도 알린다.
   - 상태=완료 제외. 확정도가 '공식'이 아니면 줄 끝에 미확정 경고.
   - 중복 방지: logs/schedule_alert_sent.json 에 "UID|종류|날짜" 키. 발송 성공 때만 기록.
@@ -29,6 +30,7 @@ SENT_FILE = PROJECT / "logs" / "schedule_alert_sent.json"
 KEY_FILE = "/home/rjegj/projects/.secrets/service_key.json"
 SHEET_ID = "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0"
 DEFAULT_ALARMS = [7, 1]
+PERIOD_ALARMS = {7, 0}
 WARN = "⚠️ 미확정(언론 등) — 공식 공고 확인"
 
 
@@ -40,11 +42,13 @@ def select_alerts(events: list[dict], today: dt.date, sent: set[str] | None = No
         if e.get("status") in ("완료", "종료"):
             continue
         d = (e["start"] - today).days
-        alarms = e["alarms"] or DEFAULT_ALARMS
+        period_ev = e["end"] > e["start"]
+        # 기간형은 시작 7일 전·당일을 항상 알리고, 행의 알림(D-) 값은 합집합. 단일일은 비면 7,1.
+        alarms = set(e["alarms"]) | PERIOD_ALARMS if period_ev else set(e["alarms"] or DEFAULT_ALARMS)
         hits = []  # (종류, 라벨, 남은일수)
         if d == 0 or d in alarms:
-            hits.append((f"d{d}", f"D-{d}" if d else "오늘", d))
-        if e["stage"] == "원서접수" and e["end"] > e["start"]:
+            hits.append((f"d{d}", f"D-{d}" if d else ("오늘 시작" if period_ev else "오늘"), d))
+        if e["stage"] == "원서접수" and period_ev:
             de = (e["end"] - today).days
             if de in (0, 1):
                 hits.append((f"end{de}", "마감 오늘" if de == 0 else "마감 내일", de))
