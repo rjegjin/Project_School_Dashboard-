@@ -234,7 +234,7 @@ cd /home/rjegj/projects/Project_HighSchool_apply_Dashboard
 
 ### URL
 ```
-http://localhost:8510
+http://localhost:8509
 ```
 
 ---
