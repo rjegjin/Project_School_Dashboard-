@@ -6,6 +6,8 @@ import re
 import sys
 import os
 import glob
+import threading
+import time
 from datetime import datetime
 import plotly.express as px
 from io import BytesIO
@@ -28,6 +30,9 @@ PROJECT_ROOT = os.path.join(WORKSPACE_ROOT, "Project_HighSchool_apply_Dashboard"
 ANALYTICS_ROOT = os.path.join(WORKSPACE_ROOT, "Project_HighSchool_apply_Analytics")
 VENV_PYTHON = os.path.join(WORKSPACE_ROOT, "unified_venv/bin/python")
 KEY_FILE_PATH = os.path.join(WORKSPACE_ROOT, ".secrets/service_key.json")
+SS_2026 = "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0"
+SS_2025 = "1I_Cy5TZEnG0GmoThLPJJR7ZrXxUgXzsDDzu2zOtmjQI"
+SNAPSHOT_TTL = 300  # 초: 백그라운드 갱신 주기
 
 st.set_page_config(
     page_title="📊 고입 진학현황 통합 대시보드",
@@ -96,75 +101,65 @@ def _type_bar(d, title):
     fig.update_layout(showlegend=False)
     return fig
 
-@st.cache_data(ttl=300)
-def load_2026_data():
-    """2026년 데이터 (Google Sheets - 입시_트래킹)"""
-    try:
-        client = get_sheets_client()
-        ss = client.open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
+def _fetch_2026_data(ss):
+    """2026년 데이터 (Google Sheets - 입시_트래킹). 실패는 예외로 올린다(스냅샷 저장소가 이전 값을 유지)."""
+    tracking_sht = ss.worksheet("입시_트래킹")
+    tracking_data = tracking_sht.get_all_values()
 
-        tracking_sht = ss.worksheet("입시_트래킹")
-        tracking_data = tracking_sht.get_all_values()
+    df = _norm_class(pd.DataFrame(tracking_data[1:], columns=tracking_data[0]))
 
-        df = _norm_class(pd.DataFrame(tracking_data[1:], columns=tracking_data[0]))
+    # 표시용 유형/지원학교: 최종배정 > 후기 > 전기 > 영재고 > 희망 (늦은 단계 우선)
+    def _first_nonempty(*series_list):
+        out = pd.Series([""] * len(df), index=df.index)
+        for s in series_list:
+            if s is None:
+                continue
+            s = s.astype(str).str.strip()
+            out = out.where(out != "", s)
+        return out
 
-        # 표시용 유형/지원학교: 최종배정 > 후기 > 전기 > 영재고 > 희망 (늦은 단계 우선)
-        def _first_nonempty(*series_list):
-            out = pd.Series([""] * len(df), index=df.index)
-            for s in series_list:
-                if s is None:
-                    continue
-                s = s.astype(str).str.strip()
-                out = out.where(out != "", s)
-            return out
+    def _col(name):
+        return df[name] if name in df.columns else None
 
-        def _col(name):
-            return df[name] if name in df.columns else None
+    df["지원학교"] = _first_nonempty(
+        _col("최종배정학교"), _col("후기_접수학교"), _col("전기_접수학교"), _col("영재고_접수"), _col("희망학교"), _col("지원학교")
+    )
+    df["유형"] = _first_nonempty(
+        _col("후기_유형"), _col("전기_유형"), _col("희망유형"), _col("유형")
+    )
 
-        df["지원학교"] = _first_nonempty(
-            _col("최종배정학교"), _col("후기_접수학교"), _col("전기_접수학교"), _col("영재고_접수"), _col("희망학교"), _col("지원학교")
-        )
-        df["유형"] = _first_nonempty(
-            _col("후기_유형"), _col("전기_유형"), _col("희망유형"), _col("유형")
-        )
+    # 최종 결과 상태 계산 (가장 늦은 슬롯의 결과)
+    def _get_result_status(row):
+        """한 학생의 최종 결과 → (라벨, kind).
+        가장 늦은 슬롯(후기→전기→영재고 순) 중 접수학교가 있는 것의 결과를 반환.
+        """
+        for school_col, result_col in [
+            ("후기_접수학교", "후기_결과"),
+            ("전기_접수학교", "전기_결과"),
+            ("영재고_접수", "영재고_결과"),
+        ]:
+            if school_col in df.columns and result_col in df.columns:
+                school = str(row.get(school_col, "")).strip()
+                if school:  # 이 슬롯에 접수했음
+                    result = str(row.get(result_col, "")).strip()
+                    return _result_status(result)
+        # 아무 슬롯도 접수 안 함 → 희망 상태
+        return "희망중", "pending"
 
-        # 최종 결과 상태 계산 (가장 늦은 슬롯의 결과)
-        def _get_result_status(row):
-            """한 학생의 최종 결과 → (라벨, kind).
-            가장 늦은 슬롯(후기→전기→영재고 순) 중 접수학교가 있는 것의 결과를 반환.
-            """
-            for school_col, result_col in [
-                ("후기_접수학교", "후기_결과"),
-                ("전기_접수학교", "전기_결과"),
-                ("영재고_접수", "영재고_결과"),
-            ]:
-                if school_col in df.columns and result_col in df.columns:
-                    school = str(row.get(school_col, "")).strip()
-                    if school:  # 이 슬롯에 접수했음
-                        result = str(row.get(result_col, "")).strip()
-                        return _result_status(result)
-            # 아무 슬롯도 접수 안 함 → 희망 상태
-            return "희망중", "pending"
+    df[["_final_label", "_final_kind"]] = df.apply(
+        lambda row: pd.Series(_get_result_status(row)), axis=1
+    )
 
-        df[["_final_label", "_final_kind"]] = df.apply(
-            lambda row: pd.Series(_get_result_status(row)), axis=1
-        )
+    # 호환성용 "최종" 컬럼 (기존 코드가 '합격' 완전일치로 사용)
+    # kind가 'final'이면 "합격", 아니면 빈 문자열 (기존 로직과 호환)
+    df["최종"] = df["_final_kind"].apply(
+        lambda kind: "합격" if kind == "final" else ""
+    )
 
-        # 호환성용 "최종" 컬럼 (기존 코드가 '합격' 완전일치로 사용)
-        # kind가 'final'이면 "합격", 아니면 빈 문자열 (기존 로직과 호환)
-        df["최종"] = df["_final_kind"].apply(
-            lambda kind: "합격" if kind == "final" else ""
-        )
+    return df
 
-        return df
-    except Exception as e:
-        st.error(f"2026 데이터 로드 실패: {e}")
-        return pd.DataFrame()
-
-@st.cache_data(ttl=300)
-def load_2026_schedule():
+def _fetch_2026_schedule(ss):
     """'일정' 시트(읽기 전용). 실패하면 예외 → 호출부가 ANNUAL_WORKFLOW.md로 폴백."""
-    ss = get_sheets_client().open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
     v = ss.worksheet("일정").get_all_values()
     df = pd.DataFrame(v[1:], columns=v[0])
     df = df[df["구분"].str.strip() != ""].copy()
@@ -172,17 +167,8 @@ def load_2026_schedule():
         df[c + "_dt"] = pd.to_datetime(df[c].str.extract(r"(\d{4}-\d{2}-\d{2})")[0], errors="coerce")
     return df
 
-@st.cache_data(ttl=300)
-def load_2026_submission():
-    """반별 제출 현황 (집계 기준은 submission_status.py 참고)."""
-    ss = get_sheets_client().open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
-    return fetch_submission(ss)
-
-@st.cache_data(ttl=300)
-def load_2026_special():
-    """'특별전형_트래킹' 시트(읽기 전용). 집계·개인정보 규칙은 special_status.py 참고."""
-    ss = get_sheets_client().open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
-    return sp.fetch_special(ss)
+# fetch_submission(ss) = 반별 제출 현황(집계 기준은 submission_status.py), sp.fetch_special(ss) = '특별전형_트래킹'
+# (읽기 전용, 개인정보 규칙은 special_status.py 참고)
 
 def load_2025_final_results():
     """2025 최종 합불 시트에서 합격자 정보 추출"""
@@ -242,8 +228,7 @@ def load_2025_final_results():
     except Exception as e:
         return {}
 
-@st.cache_data(ttl=300)
-def load_2025_data():
+def _fetch_2025_data(ss=None):
     """
     2025년 데이터 (결과-우선 구조)
     generators/build_2025_master_results.py로 생성된 마스터 결과 시트 로드
@@ -251,50 +236,146 @@ def load_2025_data():
     마스터 시트 컬럼:
       반 | 번호 | 성명 | 성별 | 최종유형 | 배정학교 | 합격여부 | 데이터출처
     """
+    doc = get_sheets_client().open_by_key(SS_2025)
+
+    # 2025_입시결과_마스터 시트 로드
+    master_sht = doc.worksheet("2025_입시결과_마스터")
+    rows = master_sht.get_all_values()
+
+    if len(rows) < 2:
+        return pd.DataFrame()  # 호출부(load_2025_data)가 경고를 띄운다
+
+    # DataFrame으로 변환
+    df = pd.DataFrame(rows[1:], columns=rows[0])
+
+    # 컬럼 이름 통일 (대시보드 호환성)
+    column_mapping = {
+        '최종유형': '유형',
+        '합격여부': '최종결과',
+        '배정학교': '배정학교'
+    }
+    df = df.rename(columns={k: v for k, v in column_mapping.items() if k in df.columns})
+
+    # 배정학교타입 열 추가 (대시보드 호환성)
+    if '배정학교' not in df.columns:
+        df['배정학교'] = ''
+    if '배정학교타입' not in df.columns:
+        df['배정학교타입'] = ''
+        # 유형에서 배정학교타입 자동 설정
+        if '유형' in df.columns:
+            for idx, row in df.iterrows():
+                utype = str(row['유형']).strip()
+                if utype in ['과학고', '예고', '특성화고']:
+                    df.at[idx, '배정학교타입'] = '전기고'
+                elif utype in ['자사고', '외고/국제고', '비평준화고']:
+                    df.at[idx, '배정학교타입'] = '후기고'
+                elif utype == '일반고':
+                    df.at[idx, '배정학교타입'] = '후기고'
+
+    return df
+
+# ==========================================
+# 시트 스냅샷 저장소 (stale-while-revalidate)
+# ==========================================
+# 접속자가 시트 읽기를 기다리지 않게: 데몬 스레드가 SNAPSHOT_TTL 마다 시트를 읽어 "새 dict 를 다 만든 뒤"
+# 통째로 교체한다. 읽는 동안에도 화면은 이전 스냅샷을 쓴다. 기다리는 건 프로세스 첫 로드 때뿐이다.
+# 갱신이 실패하면 그 항목은 이전 스냅샷을 유지하고, 오류는 사이드바 캡션에 보인다.
+# ponytail: 파일을 고쳐 Streamlit 이 캐시 키를 바꾸면 옛 스레드가 재시작 전까지 남는다(서비스 재시작이 정상 배포 경로).
+class _SheetSnapshots:
+    def __init__(self, fetchers):
+        self._fetchers = fetchers                      # {이름: fn(ss_2026)}
+        self._ready = {k: threading.Event() for k in fetchers}  # 항목별 첫 로드 완료
+        self._lock = threading.Lock()                  # refresh 동시 실행 방지
+        self.data = {}                                 # {이름: ("ok", 값) | ("err", 예외)}  — 참조째 교체
+        self.ok_at = None                              # 마지막으로 전 항목이 성공한 시각
+        self.errors = {}                               # 직전 갱신의 {이름: 오류}
+        threading.Thread(target=self._loop, daemon=True, name="sheet-snapshots").start()
+
+    def _loop(self):
+        while True:
+            self.refresh()
+            time.sleep(SNAPSHOT_TTL)
+
+    def refresh(self):
+        """시트를 다시 읽어 스냅샷 교체. 이미 다른 곳에서 읽는 중이면 그게 끝나길 기다리고 돌아온다."""
+        if not self._lock.acquire(blocking=False):
+            with self._lock:
+                return
+        try:
+            new, errs = dict(self.data), {}
+            try:
+                ss = get_sheets_client().open_by_key(SS_2026)  # 한 번만 열어 공유 (예전엔 로더마다 열었다)
+                open_err = None
+            except Exception as e:
+                ss, open_err = None, e
+            for name, fn in self._fetchers.items():
+                try:
+                    if open_err is not None:
+                        raise open_err
+                    new[name] = ("ok", fn(ss))
+                except Exception as e:  # 스레드가 죽으면 영영 갱신이 멈춘다 → 전부 삼키고 기록
+                    errs[name] = f"{type(e).__name__}: {e}"
+                    if name not in new:
+                        new[name] = ("err", e)         # 처음부터 실패한 항목은 호출부가 예외로 받는다
+                self.data = new                        # 항목 하나 끝날 때마다 교체(첫 로드는 항목별로 풀린다)
+                self._ready[name].set()
+            self.errors = errs
+            if not errs:
+                self.ok_at = datetime.now()
+        finally:
+            self._lock.release()
+
+    def get(self, name):
+        self._ready[name].wait(120)
+        kind, v = self.data.get(name, ("err", TimeoutError("시트 첫 읽기가 끝나지 않았습니다")))
+        if kind == "err":
+            raise v
+        return v
+
+
+@st.cache_resource
+def get_snapshots():
+    return _SheetSnapshots({
+        "2026": _fetch_2026_data, "schedule": _fetch_2026_schedule,
+        "submission": fetch_submission, "special": sp.fetch_special, "2025": _fetch_2025_data,
+    })
+
+
+def _cp(x):
+    """스냅샷은 모든 세션이 공유한다 → 호출부가 고쳐 써도 오염되지 않게 복사본을 준다."""
+    return tuple(_cp(i) for i in x) if isinstance(x, tuple) else x.copy() if isinstance(x, pd.DataFrame) else x
+
+
+def load_2026_data():
+    """2026년 데이터 (입시_트래킹)."""
     try:
-        client = get_sheets_client()
-        doc = client.open_by_key('1I_Cy5TZEnG0GmoThLPJJR7ZrXxUgXzsDDzu2zOtmjQI')
+        return _cp(get_snapshots().get("2026"))
+    except Exception as e:
+        st.error(f"2026 데이터 로드 실패: {e}")
+        return pd.DataFrame()
 
-        # 2025_입시결과_마스터 시트 로드
-        master_sht = doc.worksheet("2025_입시결과_마스터")
-        rows = master_sht.get_all_values()
+def load_2026_schedule():
+    """'일정' 시트. 실패하면 예외 → 호출부가 ANNUAL_WORKFLOW.md로 폴백."""
+    return _cp(get_snapshots().get("schedule"))
 
-        if len(rows) < 2:
-            st.warning("2025 마스터 결과 시트가 비어있습니다. generators/build_2025_master_results.py를 실행하세요.")
-            return pd.DataFrame()
+def load_2026_submission():
+    return _cp(get_snapshots().get("submission"))
 
-        # DataFrame으로 변환
-        df = pd.DataFrame(rows[1:], columns=rows[0])
+def load_2026_special():
+    return _cp(get_snapshots().get("special"))
 
-        # 컬럼 이름 통일 (대시보드 호환성)
-        column_mapping = {
-            '최종유형': '유형',
-            '합격여부': '최종결과',
-            '배정학교': '배정학교'
-        }
-        df = df.rename(columns={k: v for k, v in column_mapping.items() if k in df.columns})
-
-        # 배정학교타입 열 추가 (대시보드 호환성)
-        if '배정학교' not in df.columns:
-            df['배정학교'] = ''
-        if '배정학교타입' not in df.columns:
-            df['배정학교타입'] = ''
-            # 유형에서 배정학교타입 자동 설정
-            if '유형' in df.columns:
-                for idx, row in df.iterrows():
-                    utype = str(row['유형']).strip()
-                    if utype in ['과학고', '예고', '특성화고']:
-                        df.at[idx, '배정학교타입'] = '전기고'
-                    elif utype in ['자사고', '외고/국제고', '비평준화고']:
-                        df.at[idx, '배정학교타입'] = '후기고'
-                    elif utype == '일반고':
-                        df.at[idx, '배정학교타입'] = '후기고'
-
-        return df
-
+def load_2025_data():
+    try:
+        df = _cp(get_snapshots().get("2025"))
     except Exception as e:
         st.warning(f"2025 마스터 시트 로드 실패: {e}\n\ngenerators/build_2025_master_results.py를 실행하세요.")
         return pd.DataFrame()
+    if df.empty:
+        st.warning("2025 마스터 결과 시트가 비어있습니다. generators/build_2025_master_results.py를 실행하세요.")
+    return df
+
+get_snapshots()  # 스크립트가 처음 실행되는 순간 스레드가 첫 로드를 시작한다
+
 
 # ==========================================
 # [레거시 코드 - 롤백용] (2025-03-22 주석처리)
@@ -559,37 +640,23 @@ with st.sidebar:
     st.divider()
     st.caption(f"📍 데이터 소스: {data_source}")
     st.caption(f"🎯 현재 보기: {filter_info}")
-    st.caption(f"⏰ 마지막 갱신: {datetime.now().strftime('%H:%M:%S')}")
+    _snap = get_snapshots()
+    st.caption("⏰ 마지막 갱신: " + (_snap.ok_at.strftime('%H:%M:%S') if _snap.ok_at else "아직 성공 없음") + " (스냅샷)")
+    if _snap.errors:
+        st.caption("⚠️ 시트 갱신 실패 — 이전 데이터를 표시 중: " + "; ".join(f"{k} {v}"[:120] for k, v in _snap.errors.items()))
 
 # ==========================================
 # 탭 구성
 # ==========================================
+# st.tabs 는 안 보이는 탭 본문까지 매 실행마다 계산해 브라우저로 보낸다 → 선택된 구역 한 곳만 그린다.
+# 키를 모드별로 분리: 2026↔2025 전환 때 상대 모드 라벨이 남아 옵션 불일치로 깨지지 않게.
 if data_year == "2026 (실시간)":
-    (tab0, tab1, tab_submit, tab2, tab3, tab4, tab5, tab6, tab7, tab9,
-     tab12, tab11) = st.tabs([  # 12개 탭 (동기화+검증=tab7, 필터+학교 분석=tab9로 통합)
-        "📅 연간 일정",
-        "📈 전체 현황",
-        "📬 제출 현황",
-        "🎯 전기고",
-        "🍂 후기고",
-        "📊 심층 분석",
-        "🔍 학생 조회",
-        "📊 반별 현황",
-        "🩺 데이터 상태",
-        "🎓 필터·학교 분석",
-        "📝 학생부 점검",
-        "🔧 관리 도구"
-    ])
+    SECTIONS = ["📅 연간 일정", "📈 전체 현황", "📬 제출 현황", "🎯 전기고", "🍂 후기고", "📊 심층 분석",
+                "🔍 학생 조회", "📊 반별 현황", "🩺 데이터 상태", "🎓 필터·학교 분석", "📝 학생부 점검", "🔧 관리 도구"]
 else:
-    tab0, tab1, tab2, tab3, tab4, tab11 = st.tabs([
-        "📅 연간 일정",
-        "📈 전체 현황",
-        "🎯 전기고",
-        "🍂 후기고",
-        "📊 심층 분석",
-        "🔧 관리 도구"
-    ])
-    tab5 = tab6 = tab7 = tab9 = tab12 = tab_submit = None
+    SECTIONS = ["📅 연간 일정", "📈 전체 현황", "🎯 전기고", "🍂 후기고", "📊 심층 분석", "🔧 관리 도구"]
+_skey = "section_" + data_year[:4]
+section = st.radio("구역", SECTIONS, horizontal=True, key=_skey, label_visibility="collapsed")
 
 # ──────────────────────────────────────────
 # TAB 0: 연간 일정
@@ -670,7 +737,7 @@ def _render_schedule(sched):
     st.caption(f"{len(view)}건 표시 · ⚠️ 노란 행은 아직 안 끝난 일정 중 확정도가 낮은 것(언론 보도 등) · 시트 '일정' 기준, 5분 캐시")
 
 
-with tab0:
+if section == "📅 연간 일정":
     try:
         _sched = load_2026_schedule()
         if _sched.empty:
@@ -686,7 +753,7 @@ with tab0:
 # ──────────────────────────────────────────
 # TAB 1: 전체 현황
 # ──────────────────────────────────────────
-with tab1:
+if section == "📈 전체 현황":
     st.header("📈 전체 현황 (기준: 최종배정 > 접수 > 희망)")
 
     if not df_full.empty:
@@ -744,7 +811,7 @@ with tab1:
                 with st.expander(f"미입력 학생 {len(_empty)}명 (반·번호·성명)"):
                     _cols = [c for c in ['반', '번호', '성명', '데이터상태', '비고'] if c in _empty.columns]
                     _show = _empty[_cols].copy()
-                    if tab_submit is not None:  # 2026: 설문 제출 여부 (제출 현황 탭과 같은 집계)
+                    if data_year == "2026 (실시간)":  # 2026: 설문 제출 여부 (제출 현황 탭과 같은 집계)
                         try:
                             _miss = load_2026_submission()[1]
                             _st = {(str(r['반']).replace("3-", "").replace("반", ""), str(r['성명']).strip()): r['상태']
@@ -756,7 +823,7 @@ with tab1:
                     st.dataframe(_show, hide_index=True, use_container_width=True)
 
         # 🏷 특별전형 현황 (2026만). 읽기 실패·0명이면 경고/숨김. 학폭은 숫자만(special_status.py)
-        if tab_submit is not None:
+        if data_year == "2026 (실시간)":
             try:
                 _sp_full = sp.drop_early(load_2026_special(), df_early)
             except Exception as e:
@@ -815,48 +882,47 @@ with tab1:
 # ──────────────────────────────────────────
 # TAB 제출 현황: 반별 설문 제출 (📌 메인 시트 표와 같은 기준)
 # ──────────────────────────────────────────
-if tab_submit is not None:
-    with tab_submit:
-        st.header("📬 제출 현황")
-        try:
-            sub_df, miss_df = load_2026_submission()
-        except Exception as e:
-            sub_df = None
-            st.error(f"제출 현황을 읽지 못했습니다: {e}")
-        if sub_df is not None:
-            tot = sub_df.iloc[-1]
-            cls = sub_df.iloc[:-1].copy()
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("전체 학생", f"{tot['전체 학생']}명")
-            c2.metric("제출완료", f"{tot['제출완료']}명")
-            c3.metric("미제출", f"{tot['미제출']}명", f"무응답 {tot['무응답']}명" if tot["무응답"] else None, delta_color="off")
-            c4.metric("제출률", f"{tot['제출률'] * 100:.2f}%")
+if section == "📬 제출 현황":
+    st.header("📬 제출 현황")
+    try:
+        sub_df, miss_df = load_2026_submission()
+    except Exception as e:
+        sub_df = None
+        st.error(f"제출 현황을 읽지 못했습니다: {e}")
+    if sub_df is not None:
+        tot = sub_df.iloc[-1]
+        cls = sub_df.iloc[:-1].copy()
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("전체 학생", f"{tot['전체 학생']}명")
+        c2.metric("제출완료", f"{tot['제출완료']}명")
+        c3.metric("미제출", f"{tot['미제출']}명", f"무응답 {tot['무응답']}명" if tot["무응답"] else None, delta_color="off")
+        c4.metric("제출률", f"{tot['제출률'] * 100:.2f}%")
 
-            cls["제출률(%)"] = (cls["제출률"] * 100).round(2)
-            fig = px.bar(cls, x="반", y="제출률(%)", range_y=[0, 100], text="제출률(%)",
-                         title="반별 제출률", color="제출률(%)",
-                         color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f'])
-            fig.update_layout(coloraxis_showscale=False)
-            st.plotly_chart(fig, use_container_width=True)
+        cls["제출률(%)"] = (cls["제출률"] * 100).round(2)
+        fig = px.bar(cls, x="반", y="제출률(%)", range_y=[0, 100], text="제출률(%)",
+                     title="반별 제출률", color="제출률(%)",
+                     color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f'])
+        fig.update_layout(coloraxis_showscale=False)
+        st.plotly_chart(fig, use_container_width=True)
 
-            st.subheader("반별 표")
-            st.dataframe(sub_df.assign(**{"제출률": (sub_df["제출률"] * 100).map("{:.2f}%".format)}),
-                         hide_index=True, use_container_width=True)
+        st.subheader("반별 표")
+        st.dataframe(sub_df.assign(**{"제출률": (sub_df["제출률"] * 100).map("{:.2f}%".format)}),
+                     hide_index=True, use_container_width=True)
 
-            st.subheader("미제출 학생 명단")
-            pick = st.multiselect("반 선택 (비워두면 전체)", list(cls["반"]), key="sub_class")
-            lst = miss_df[miss_df["반"].isin(pick)] if pick else miss_df
-            if lst.empty:
-                st.success("✅ 미제출 학생이 없습니다.")
-            else:
-                st.caption(f"{len(lst)}명 (상태 '무응답' = 이름은 있는데 제출여부가 비어 있는 행)")
-                st.dataframe(lst, hide_index=True, use_container_width=True)
-            st.caption("출처: 반별 시트(301~314)의 제출여부(AC열) · 시트 '📌 메인'의 제출 현황 표와 같은 기준 · 5분 캐시")
+        st.subheader("미제출 학생 명단")
+        pick = st.multiselect("반 선택 (비워두면 전체)", list(cls["반"]), key="sub_class")
+        lst = miss_df[miss_df["반"].isin(pick)] if pick else miss_df
+        if lst.empty:
+            st.success("✅ 미제출 학생이 없습니다.")
+        else:
+            st.caption(f"{len(lst)}명 (상태 '무응답' = 이름은 있는데 제출여부가 비어 있는 행)")
+            st.dataframe(lst, hide_index=True, use_container_width=True)
+        st.caption("출처: 반별 시트(301~314)의 제출여부(AC열) · 시트 '📌 메인'의 제출 현황 표와 같은 기준 · 5분 캐시")
 
 # ──────────────────────────────────────────
 # TAB 2: 전기고
 # ──────────────────────────────────────────
-with tab2:
+if section == "🎯 전기고":
     st.header("🎯 전기고 진학현황 (기준: 접수 우선, 미접수는 희망)")
     
     if not df.empty and '유형' in df.columns:
@@ -919,7 +985,7 @@ with tab2:
 # ──────────────────────────────────────────
 # TAB 3: 후기고
 # ──────────────────────────────────────────
-with tab3:
+if section == "🍂 후기고":
     st.header("🍂 후기고 진학현황 (기준: 접수 우선, 미접수는 희망)")
     
     if not df.empty and '유형' in df.columns:
@@ -982,7 +1048,7 @@ with tab3:
 # ──────────────────────────────────────────
 # TAB 4: 심층 분석
 # ──────────────────────────────────────────
-with tab4:
+if section == "📊 심층 분석":
     st.header("📊 심층 분석")
     
     if not df.empty and '반' in df.columns:
@@ -1033,444 +1099,440 @@ with tab4:
 # ──────────────────────────────────────────
 # TAB 12: 학생부 점검 (2026만)
 # ──────────────────────────────────────────
-if tab12 is not None:
-    with tab12:
-        st.header("📝 학생부 점검 대상")
-        st.caption(
-            "지원 유형에서 자동 판정합니다. 별도 입력 시트 없이 입시_트래킹만 봅니다. "
-            "판정 기준은 `generators/school_types.py`의 `RECORD_RULES` 표를 고치면 바뀝니다."
+if section == "📝 학생부 점검":
+    st.header("📝 학생부 점검 대상")
+    st.caption(
+        "지원 유형에서 자동 판정합니다. 별도 입력 시트 없이 입시_트래킹만 봅니다. "
+        "판정 기준은 `generators/school_types.py`의 `RECORD_RULES` 표를 고치면 바뀝니다."
+    )
+
+    if df_full.empty:
+        st.info("입시_트래킹 데이터가 없습니다.")
+    else:
+        sys.path.insert(0, os.path.join(PROJECT_ROOT, "generators"))
+        from school_types import record_requirement
+
+        # 지원한 학교가 있으면 그것이 기준, 없으면 희망학교로 미리 본다
+        def _target(row):
+            for c in ("최종배정학교", "후기_접수학교", "전기_접수학교", "영재고_접수", "희망학교"):
+                if c in row and str(row[c]).strip():
+                    return str(row[c]).strip()
+            return ""
+
+        rec = df_full.apply(
+            lambda r: record_requirement(str(r.get("희망유형", "")).strip(), _target(r)),
+            axis=1, result_type="expand",
         )
+        view = pd.concat([df_full[["반", "번호", "성명", "희망유형"]], rec], axis=1)
+        view["대상학교"] = df_full.apply(_target, axis=1)
 
-        if df_full.empty:
-            st.info("입시_트래킹 데이터가 없습니다.")
-        else:
-            sys.path.insert(0, os.path.join(PROJECT_ROOT, "generators"))
-            from school_types import record_requirement
+        need = view[view["점검필요"] == "O"]
+        unsure = view[view["제출"] == "확인필요"]
 
-            # 지원한 학교가 있으면 그것이 기준, 없으면 희망학교로 미리 본다
-            def _target(row):
-                for c in ("최종배정학교", "후기_접수학교", "전기_접수학교", "영재고_접수", "희망학교"):
-                    if c in row and str(row[c]).strip():
-                        return str(row[c]).strip()
-                return ""
+        c1, c2, c3 = st.columns(3)
+        c1.metric("점검 대상", f"{len(need)}명")
+        c2.metric("제출 불필요(일반고)", f"{len(view[view['제출'] == 'X'])}명")
+        c3.metric("유형 확인 필요", f"{len(unsure)}명")
 
-            rec = df_full.apply(
-                lambda r: record_requirement(str(r.get("희망유형", "")).strip(), _target(r)),
-                axis=1, result_type="expand",
-            )
-            view = pd.concat([df_full[["반", "번호", "성명", "희망유형"]], rec], axis=1)
-            view["대상학교"] = df_full.apply(_target, axis=1)
+        if not unsure.empty:
+            st.warning(f"⚠️ 희망유형이 비었거나 알 수 없어 판정 못한 학생 {len(unsure)}명 — 먼저 채워야 합니다.")
+            st.dataframe(unsure[["반", "번호", "성명", "희망유형"]],
+                         use_container_width=True, hide_index=True)
 
-            need = view[view["점검필요"] == "O"]
-            unsure = view[view["제출"] == "확인필요"]
+        st.subheader("반영학기별 점검 명단")
+        for term in sorted(need["반영학기"].unique()):
+            sub = need[need["반영학기"] == term]
+            with st.expander(f"{term} 반영 — {len(sub)}명", expanded=True):
+                st.dataframe(
+                    sub[["반", "번호", "성명", "희망유형", "대상학교", "출력유형"]]
+                    .sort_values(["반", "번호"]),
+                    use_container_width=True, hide_index=True,
+                )
 
-            c1, c2, c3 = st.columns(3)
-            c1.metric("점검 대상", f"{len(need)}명")
-            c2.metric("제출 불필요(일반고)", f"{len(view[view['제출'] == 'X'])}명")
-            c3.metric("유형 확인 필요", f"{len(unsure)}명")
-
-            if not unsure.empty:
-                st.warning(f"⚠️ 희망유형이 비었거나 알 수 없어 판정 못한 학생 {len(unsure)}명 — 먼저 채워야 합니다.")
-                st.dataframe(unsure[["반", "번호", "성명", "희망유형"]],
-                             use_container_width=True, hide_index=True)
-
-            st.subheader("반영학기별 점검 명단")
-            for term in sorted(need["반영학기"].unique()):
-                sub = need[need["반영학기"] == term]
-                with st.expander(f"{term} 반영 — {len(sub)}명", expanded=True):
-                    st.dataframe(
-                        sub[["반", "번호", "성명", "희망유형", "대상학교", "출력유형"]]
-                        .sort_values(["반", "번호"]),
-                        use_container_width=True, hide_index=True,
-                    )
-
-            st.download_button(
-                "⬇️ 점검 명단 CSV",
-                data=need.to_csv(index=False).encode("utf-8-sig"),
-                file_name=f"학생부_점검대상_{datetime.now():%Y%m%d}.csv",
-                mime="text/csv",
-            )
+        st.download_button(
+            "⬇️ 점검 명단 CSV",
+            data=need.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"학생부_점검대상_{datetime.now():%Y%m%d}.csv",
+            mime="text/csv",
+        )
 
 
 # ──────────────────────────────────────────
 # TAB 8: 데이터 검증 리포트
 # ──────────────────────────────────────────
-if tab7 is not None:
-    with tab7:
-        st.header("🩺 데이터 상태 (동기화·검증)")
-        st.caption("입시_트래킹이 정상인지 한 화면에서 본다: 누락·중복·오류 → 품질 점수 → 분포(동기화 확인용).")
+if section == "🩺 데이터 상태":
+    st.header("🩺 데이터 상태 (동기화·검증)")
+    st.caption("입시_트래킹이 정상인지 한 화면에서 본다: 누락·중복·오류 → 품질 점수 → 분포(동기화 확인용).")
 
-        if not df_full.empty:
-            # 1. 누락된 정보 현황
-            st.subheader("1️⃣ 누락된 정보 현황")
+    if not df_full.empty:
+        # 1. 누락된 정보 현황
+        st.subheader("1️⃣ 누락된 정보 현황")
 
-            missing_data = {}
-            for col in ['반', '번호', '성명', '성별', '유형', '배정학교']:
-                if col in df_full.columns:
-                    missing_count = (df_full[col] == '').sum() + df_full[col].isna().sum()
-                    missing_pct = (missing_count / len(df_full) * 100) if len(df_full) > 0 else 0
-                    missing_data[col] = {'누락': missing_count, '비율(%)': round(missing_pct, 1)}
-
-            # 최종 결과는 "_final_kind"로 판정 (pending이면 미입력)
-            if "_final_kind" in df_full.columns:
-                missing_count = (df_full["_final_kind"] == "pending").sum()
+        missing_data = {}
+        for col in ['반', '번호', '성명', '성별', '유형', '배정학교']:
+            if col in df_full.columns:
+                missing_count = (df_full[col] == '').sum() + df_full[col].isna().sum()
                 missing_pct = (missing_count / len(df_full) * 100) if len(df_full) > 0 else 0
-                missing_data['최종'] = {'누락': missing_count, '비율(%)': round(missing_pct, 1)}
+                missing_data[col] = {'누락': missing_count, '비율(%)': round(missing_pct, 1)}
 
-            missing_df = pd.DataFrame(missing_data).T
-            missing_df = missing_df[missing_df['누락'] > 0]  # 누락이 있는 것만
+        # 최종 결과는 "_final_kind"로 판정 (pending이면 미입력)
+        if "_final_kind" in df_full.columns:
+            missing_count = (df_full["_final_kind"] == "pending").sum()
+            missing_pct = (missing_count / len(df_full) * 100) if len(df_full) > 0 else 0
+            missing_data['최종'] = {'누락': missing_count, '비율(%)': round(missing_pct, 1)}
 
-            if len(missing_df) > 0:
-                st.warning(f"⚠️ {len(missing_df)}개 항목에 누락된 데이터가 있습니다.")
-                st.dataframe(missing_df, use_container_width=True)
+        missing_df = pd.DataFrame(missing_data).T
+        missing_df = missing_df[missing_df['누락'] > 0]  # 누락이 있는 것만
 
-                # 누락된 학생 목록
-                st.write("**누락된 학생 목록:**")
-                for col in missing_df.index:
-                    missing_students = df_full[df_full[col] == '']
-                    if len(missing_students) > 0:
-                        st.write(f"📌 **{col} 누락 ({len(missing_students)}명)**")
-                        st.dataframe(
-                            missing_students[['반', '번호', '성명']],
-                            use_container_width=True,
-                            hide_index=True
-                        )
-            else:
-                st.success("✅ 누락된 데이터가 없습니다!")
+        if len(missing_df) > 0:
+            st.warning(f"⚠️ {len(missing_df)}개 항목에 누락된 데이터가 있습니다.")
+            st.dataframe(missing_df, use_container_width=True)
 
-            st.divider()
-
-            # 2. 중복 확인
-            st.subheader("2️⃣ 중복 데이터 확인")
-
-            if '성명' in df_full.columns:
-                duplicate_names = df_full[df_full.duplicated(subset=['성명'], keep=False)].sort_values('성명')
-                if len(duplicate_names) > 0:
-                    st.warning(f"⚠️ {len(duplicate_names) // 2}명의 중복된 학생이 있습니다.")
+            # 누락된 학생 목록
+            st.write("**누락된 학생 목록:**")
+            for col in missing_df.index:
+                missing_students = df_full[df_full[col] == '']
+                if len(missing_students) > 0:
+                    st.write(f"📌 **{col} 누락 ({len(missing_students)}명)**")
                     st.dataframe(
-                        duplicate_names[['반', '번호', '성명', '유형']],
+                        missing_students[['반', '번호', '성명']],
                         use_container_width=True,
                         hide_index=True
                     )
-                else:
-                    st.success("✅ 중복된 학생이 없습니다.")
-
-            st.divider()
-
-            # 3. 데이터 오류 감지
-            st.subheader("3️⃣ 데이터 오류 감지")
-
-            error_count = 0
-
-            # 유형 오류
-            if '유형' in df_full.columns:
-                valid_types = ['영재고', '과학고', '예술고', '예술계고', '특성화고', '자사고', '외고', '국제고', '외고/국제고', '일반고', '비평준화고', '기타/대안']
-                invalid_types = df_full[~df_full['유형'].isin(valid_types + [''])]
-                if len(invalid_types) > 0:
-                    st.error(f"❌ 유형 오류: {len(invalid_types)}명")
-                    st.dataframe(
-                        invalid_types[['반', '번호', '성명', '유형']],
-                        use_container_width=True,
-                        hide_index=True
-                    )
-                    error_count += len(invalid_types)
-
-            # 최종 결과 확인 (오류가 아닌 미입력 확인)
-            if "_final_kind" in df_full.columns:
-                check_needed = df_full[df_full["_final_kind"] == "check"]
-                if len(check_needed) > 0:
-                    st.warning(f"⚠️ 확인 필요한 결과: {len(check_needed)}명 (읽을 수 없는 형식)")
-                    st.dataframe(
-                        check_needed[['반', '번호', '성명', '_final_label']],
-                        use_container_width=True,
-                        hide_index=True
-                    )
-
-            if error_count == 0:
-                st.success("✅ 데이터 오류가 없습니다!")
-
-            st.divider()
-
-            # 4. 데이터 품질 점수
-            st.subheader("4️⃣ 데이터 품질 점수")
-
-            total_students = len(df_full)
-            quality_checks = []
-
-            checks = {
-                '반 입력': ('반' in df_full.columns and (df_full['반'] != '').sum()),
-                '번호 입력': ('번호' in df_full.columns and (df_full['번호'] != '').sum()),
-                '성명 입력': ('성명' in df_full.columns and (df_full['성명'] != '').sum()),
-                '유형 입력': ('유형' in df_full.columns and (df_full['유형'] != '').sum()),
-                '최종 입력': ('_final_kind' in df_full.columns and (df_full['_final_kind'] != 'pending').sum()),
-                '배정학교 입력': ('배정학교' in df_full.columns and (df_full['배정학교'] != '').sum()),
-            }
-
-            for check_name, filled_count in checks.items():
-                if isinstance(filled_count, bool):
-                    filled_count = total_students if filled_count else 0
-                pct = (filled_count / total_students * 100) if total_students > 0 else 0
-                quality_checks.append({'항목': check_name, '완성도(%)': round(pct, 1),
-                                       '입력': f"{filled_count}/{total_students}"})
-
-            quality_df = pd.DataFrame(quality_checks)
-            overall_score = quality_df['완성도(%)'].mean()
-
-            fig = px.bar(
-                quality_df,
-                x='항목',
-                y='완성도(%)',
-                title=f"데이터 품질 점수 (평균: {overall_score:.1f}%)",
-                range_y=[0, 100],
-                color='완성도(%)',
-                color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f'],
-                text='입력'
-            )
-            st.plotly_chart(fig, use_container_width=True)
-
-            # 품질 등급
-            if overall_score >= 90:
-                st.success(f"⭐⭐⭐ 매우 우수: {overall_score:.1f}%")
-            elif overall_score >= 70:
-                st.info(f"⭐⭐ 우수: {overall_score:.1f}%")
-            elif overall_score >= 50:
-                st.warning(f"⭐ 보통: {overall_score:.1f}%")
-            else:
-                st.error(f"❌ 부족: {overall_score:.1f}%")
-
         else:
-            st.warning("⚠️ 데이터가 없습니다.")
+            st.success("✅ 누락된 데이터가 없습니다!")
 
-        # 구 '동기화 상태' 탭의 분포 차트 (품질 평가·반영도 지표는 위 '데이터 품질 점수'와 같아 제거)
-        if not df_full.empty:
-            with st.expander("📈 현황 분포 (동기화 확인용)"):
-                st.metric("📊 입시_트래킹", f"{len(df_full)}명", "총 학생 수")
-                col_stat1, col_stat2, col_stat3 = st.columns(3)
-                with col_stat1:
-                    st.write("**지원 유형별 현황**")
-                    if '유형' in df_full.columns:
-                        st.bar_chart(df_full['유형'].value_counts())
-                with col_stat2:
-                    st.write("**최종 결과별 현황**")
-                    if "_final_label" in df_full.columns:
-                        final_stats = df_full['_final_label'].value_counts()
-                        st.bar_chart(final_stats[~final_stats.index.isin(['지원중', ''])])
-                with col_stat3:
-                    st.write("**배정학교 타입별 현황**")
-                    if '배정학교타입' in df_full.columns:
-                        type_stats = df_full['배정학교타입'].value_counts()
-                        st.bar_chart(type_stats[type_stats.index != ''])
+        st.divider()
+
+        # 2. 중복 확인
+        st.subheader("2️⃣ 중복 데이터 확인")
+
+        if '성명' in df_full.columns:
+            duplicate_names = df_full[df_full.duplicated(subset=['성명'], keep=False)].sort_values('성명')
+            if len(duplicate_names) > 0:
+                st.warning(f"⚠️ {len(duplicate_names) // 2}명의 중복된 학생이 있습니다.")
+                st.dataframe(
+                    duplicate_names[['반', '번호', '성명', '유형']],
+                    use_container_width=True,
+                    hide_index=True
+                )
+            else:
+                st.success("✅ 중복된 학생이 없습니다.")
+
+        st.divider()
+
+        # 3. 데이터 오류 감지
+        st.subheader("3️⃣ 데이터 오류 감지")
+
+        error_count = 0
+
+        # 유형 오류
+        if '유형' in df_full.columns:
+            valid_types = ['영재고', '과학고', '예술고', '예술계고', '특성화고', '자사고', '외고', '국제고', '외고/국제고', '일반고', '비평준화고', '기타/대안']
+            invalid_types = df_full[~df_full['유형'].isin(valid_types + [''])]
+            if len(invalid_types) > 0:
+                st.error(f"❌ 유형 오류: {len(invalid_types)}명")
+                st.dataframe(
+                    invalid_types[['반', '번호', '성명', '유형']],
+                    use_container_width=True,
+                    hide_index=True
+                )
+                error_count += len(invalid_types)
+
+        # 최종 결과 확인 (오류가 아닌 미입력 확인)
+        if "_final_kind" in df_full.columns:
+            check_needed = df_full[df_full["_final_kind"] == "check"]
+            if len(check_needed) > 0:
+                st.warning(f"⚠️ 확인 필요한 결과: {len(check_needed)}명 (읽을 수 없는 형식)")
+                st.dataframe(
+                    check_needed[['반', '번호', '성명', '_final_label']],
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+        if error_count == 0:
+            st.success("✅ 데이터 오류가 없습니다!")
+
+        st.divider()
+
+        # 4. 데이터 품질 점수
+        st.subheader("4️⃣ 데이터 품질 점수")
+
+        total_students = len(df_full)
+        quality_checks = []
+
+        checks = {
+            '반 입력': ('반' in df_full.columns and (df_full['반'] != '').sum()),
+            '번호 입력': ('번호' in df_full.columns and (df_full['번호'] != '').sum()),
+            '성명 입력': ('성명' in df_full.columns and (df_full['성명'] != '').sum()),
+            '유형 입력': ('유형' in df_full.columns and (df_full['유형'] != '').sum()),
+            '최종 입력': ('_final_kind' in df_full.columns and (df_full['_final_kind'] != 'pending').sum()),
+            '배정학교 입력': ('배정학교' in df_full.columns and (df_full['배정학교'] != '').sum()),
+        }
+
+        for check_name, filled_count in checks.items():
+            if isinstance(filled_count, bool):
+                filled_count = total_students if filled_count else 0
+            pct = (filled_count / total_students * 100) if total_students > 0 else 0
+            quality_checks.append({'항목': check_name, '완성도(%)': round(pct, 1),
+                                   '입력': f"{filled_count}/{total_students}"})
+
+        quality_df = pd.DataFrame(quality_checks)
+        overall_score = quality_df['완성도(%)'].mean()
+
+        fig = px.bar(
+            quality_df,
+            x='항목',
+            y='완성도(%)',
+            title=f"데이터 품질 점수 (평균: {overall_score:.1f}%)",
+            range_y=[0, 100],
+            color='완성도(%)',
+            color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f'],
+            text='입력'
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+        # 품질 등급
+        if overall_score >= 90:
+            st.success(f"⭐⭐⭐ 매우 우수: {overall_score:.1f}%")
+        elif overall_score >= 70:
+            st.info(f"⭐⭐ 우수: {overall_score:.1f}%")
+        elif overall_score >= 50:
+            st.warning(f"⭐ 보통: {overall_score:.1f}%")
+        else:
+            st.error(f"❌ 부족: {overall_score:.1f}%")
+
+    else:
+        st.warning("⚠️ 데이터가 없습니다.")
+
+    # 구 '동기화 상태' 탭의 분포 차트 (품질 평가·반영도 지표는 위 '데이터 품질 점수'와 같아 제거)
+    if not df_full.empty:
+        with st.expander("📈 현황 분포 (동기화 확인용)"):
+            st.metric("📊 입시_트래킹", f"{len(df_full)}명", "총 학생 수")
+            col_stat1, col_stat2, col_stat3 = st.columns(3)
+            with col_stat1:
+                st.write("**지원 유형별 현황**")
+                if '유형' in df_full.columns:
+                    st.bar_chart(df_full['유형'].value_counts())
+            with col_stat2:
+                st.write("**최종 결과별 현황**")
+                if "_final_label" in df_full.columns:
+                    final_stats = df_full['_final_label'].value_counts()
+                    st.bar_chart(final_stats[~final_stats.index.isin(['지원중', ''])])
+            with col_stat3:
+                st.write("**배정학교 타입별 현황**")
+                if '배정학교타입' in df_full.columns:
+                    type_stats = df_full['배정학교타입'].value_counts()
+                    st.bar_chart(type_stats[type_stats.index != ''])
 
 # ──────────────────────────────────────────
 # TAB 9: 필터·학교 분석 (필터링 분석 + 학교 분석)
 # ──────────────────────────────────────────
-if tab9 is not None:
-    with tab9:
-        st.header("🎓 필터·학교 분석")
+if section == "🎓 필터·학교 분석":
+    st.header("🎓 필터·학교 분석")
 
-        if not df_full.empty:
-            st.subheader("🔍 필터 조건 선택")
+    if not df_full.empty:
+        st.subheader("🔍 필터 조건 선택")
 
-            col_f1, col_f2, col_f3 = st.columns(3)
+        col_f1, col_f2, col_f3 = st.columns(3)
 
-            with col_f1:
-                selected_types = st.multiselect(
-                    "지원 유형",
-                    df_full['유형'].unique(),
-                    default=df_full['유형'].unique(),
-                    key="filter_type"
-                )
-
-            with col_f2:
-                # 최종 결과 필터 (상세 라벨로 제공)
-                if "_final_label" in df_full.columns:
-                    final_options = [x for x in df_full['_final_label'].unique() if x and x != "지원중"]
-                    selected_finals = st.multiselect(
-                        "최종 결과",
-                        final_options,
-                        default=final_options[:3] if final_options else [],  # 최대 3개 기본선택
-                        key="filter_final"
-                    )
-                    # 선택된 라벨에 해당하는 kind 찾기 (필터 적용용)
-                    final_kinds_to_include = []
-                    for label in selected_finals:
-                        kinds = df_full[df_full['_final_label'] == label]['_final_kind'].unique()
-                        final_kinds_to_include.extend(kinds)
-                else:
-                    selected_finals = []
-                    final_kinds_to_include = []
-
-            with col_f3:
-                selected_classes = st.multiselect(
-                    "반",
-                    sorted(df_full['반'].unique()),
-                    default=sorted(df_full['반'].unique()),
-                    key="filter_class"
-                )
-
-            # 필터 적용
-            type_filter = df_full['유형'].isin(selected_types) if '유형' in df_full.columns else pd.Series([True] * len(df_full))
-            final_filter = df_full['_final_kind'].isin(final_kinds_to_include) if "_final_kind" in df_full.columns and final_kinds_to_include else pd.Series([True] * len(df_full))
-            class_filter = df_full['반'].isin(selected_classes) if '반' in df_full.columns else pd.Series([True] * len(df_full))
-
-            filtered_df = df_full[type_filter & final_filter & class_filter]
-
-            st.divider()
-
-            # 필터 결과 통계
-            col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(4)
-
-            with col_stat1:
-                st.metric("필터된 학생", len(filtered_df))
-
-            with col_stat2:
-                if "_final_kind" in filtered_df.columns:
-                    passed = (filtered_df["_final_kind"] == "final").sum()
-                    st.metric("합격자", passed)
-                else:
-                    st.metric("합격자", 0)
-
-            with col_stat3:
-                if len(filtered_df) > 0 and "_final_kind" in filtered_df.columns:
-                    passed = (filtered_df["_final_kind"] == "final").sum()
-                    pct = (passed / len(filtered_df) * 100) if len(filtered_df) > 0 else 0
-                    st.metric("합격률", f"{pct:.1f}%")
-                else:
-                    st.metric("합격률", "0.0%")
-
-            with col_stat4:
-                if '배정학교' in filtered_df.columns:
-                    school_count = (filtered_df['배정학교'] != '').sum()
-                    st.metric("배정학교", school_count)
-                else:
-                    st.metric("배정학교", 0)
-
-            st.divider()
-
-            # 필터된 데이터 시각화
-            col_viz1, col_viz2 = st.columns(2)
-
-            with col_viz1:
-                if '유형' in filtered_df.columns:
-                    st.plotly_chart(_type_pie(_type_dist(filtered_df), "지원 유형 분포"), use_container_width=True, key="flt_type_pie")
-
-            with col_viz2:
-                if "_final_label" in filtered_df.columns:
-                    final_dist = filtered_df['_final_label'].value_counts().reset_index()
-                    final_dist.columns = ['결과', '인원']
-                    final_dist = final_dist[final_dist['결과'].isin(['최종 합격', '1차 합격', '2차 합격', '예비', '포기', '불합격', '1차 불합격', '2차 불합격'])]
-
-                    if len(final_dist) > 0:
-                        fig = px.bar(
-                            final_dist,
-                            x='결과',
-                            y='인원',
-                            title="최종 결과 분포",
-                            color='결과',
-                        )
-                        st.plotly_chart(fig, use_container_width=True)
-
-            st.divider()
-
-            # 필터된 학생 목록
-            st.subheader("📋 필터된 학생 목록")
-
-            display_cols = ['반', '번호', '성명', '성별', '유형', '지원학교', '_final_label', '1차', '2차', '최종']
-            available_cols = [col for col in display_cols if col in filtered_df.columns]
-
-            st.dataframe(
-                filtered_df[available_cols].sort_values(['반', '번호']),
-                use_container_width=True,
-                hide_index=True
+        with col_f1:
+            selected_types = st.multiselect(
+                "지원 유형",
+                df_full['유형'].unique(),
+                default=df_full['유형'].unique(),
+                key="filter_type"
             )
-        else:
-            st.warning("⚠️ 데이터가 없습니다.")
+
+        with col_f2:
+            # 최종 결과 필터 (상세 라벨로 제공)
+            if "_final_label" in df_full.columns:
+                final_options = [x for x in df_full['_final_label'].unique() if x and x != "지원중"]
+                selected_finals = st.multiselect(
+                    "최종 결과",
+                    final_options,
+                    default=final_options[:3] if final_options else [],  # 최대 3개 기본선택
+                    key="filter_final"
+                )
+                # 선택된 라벨에 해당하는 kind 찾기 (필터 적용용)
+                final_kinds_to_include = []
+                for label in selected_finals:
+                    kinds = df_full[df_full['_final_label'] == label]['_final_kind'].unique()
+                    final_kinds_to_include.extend(kinds)
+            else:
+                selected_finals = []
+                final_kinds_to_include = []
+
+        with col_f3:
+            selected_classes = st.multiselect(
+                "반",
+                sorted(df_full['반'].unique()),
+                default=sorted(df_full['반'].unique()),
+                key="filter_class"
+            )
+
+        # 필터 적용
+        type_filter = df_full['유형'].isin(selected_types) if '유형' in df_full.columns else pd.Series([True] * len(df_full))
+        final_filter = df_full['_final_kind'].isin(final_kinds_to_include) if "_final_kind" in df_full.columns and final_kinds_to_include else pd.Series([True] * len(df_full))
+        class_filter = df_full['반'].isin(selected_classes) if '반' in df_full.columns else pd.Series([True] * len(df_full))
+
+        filtered_df = df_full[type_filter & final_filter & class_filter]
+
+        st.divider()
+
+        # 필터 결과 통계
+        col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(4)
+
+        with col_stat1:
+            st.metric("필터된 학생", len(filtered_df))
+
+        with col_stat2:
+            if "_final_kind" in filtered_df.columns:
+                passed = (filtered_df["_final_kind"] == "final").sum()
+                st.metric("합격자", passed)
+            else:
+                st.metric("합격자", 0)
+
+        with col_stat3:
+            if len(filtered_df) > 0 and "_final_kind" in filtered_df.columns:
+                passed = (filtered_df["_final_kind"] == "final").sum()
+                pct = (passed / len(filtered_df) * 100) if len(filtered_df) > 0 else 0
+                st.metric("합격률", f"{pct:.1f}%")
+            else:
+                st.metric("합격률", "0.0%")
+
+        with col_stat4:
+            if '배정학교' in filtered_df.columns:
+                school_count = (filtered_df['배정학교'] != '').sum()
+                st.metric("배정학교", school_count)
+            else:
+                st.metric("배정학교", 0)
+
+        st.divider()
+
+        # 필터된 데이터 시각화
+        col_viz1, col_viz2 = st.columns(2)
+
+        with col_viz1:
+            if '유형' in filtered_df.columns:
+                st.plotly_chart(_type_pie(_type_dist(filtered_df), "지원 유형 분포"), use_container_width=True, key="flt_type_pie")
+
+        with col_viz2:
+            if "_final_label" in filtered_df.columns:
+                final_dist = filtered_df['_final_label'].value_counts().reset_index()
+                final_dist.columns = ['결과', '인원']
+                final_dist = final_dist[final_dist['결과'].isin(['최종 합격', '1차 합격', '2차 합격', '예비', '포기', '불합격', '1차 불합격', '2차 불합격'])]
+
+                if len(final_dist) > 0:
+                    fig = px.bar(
+                        final_dist,
+                        x='결과',
+                        y='인원',
+                        title="최종 결과 분포",
+                        color='결과',
+                    )
+                    st.plotly_chart(fig, use_container_width=True)
+
+        st.divider()
+
+        # 필터된 학생 목록
+        st.subheader("📋 필터된 학생 목록")
+
+        display_cols = ['반', '번호', '성명', '성별', '유형', '지원학교', '_final_label', '1차', '2차', '최종']
+        available_cols = [col for col in display_cols if col in filtered_df.columns]
+
+        st.dataframe(
+            filtered_df[available_cols].sort_values(['반', '번호']),
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.warning("⚠️ 데이터가 없습니다.")
 
 # ──────────────────────────────────────────
 # TAB 10: 학교 분석
 # ──────────────────────────────────────────
-if tab9 is not None:
-    with tab9:
-        st.divider()
-        st.subheader("🎓 학교별 현황")
+if section == "🎓 필터·학교 분석":
+    st.divider()
+    st.subheader("🎓 학교별 현황")
 
-        # 2026 입시_트래킹에는 '배정학교' 열이 없다(최종배정 전) → 지원학교(최종배정>접수>희망)로 대체
-        _sc = '배정학교' if '배정학교' in df_full.columns else '지원학교'
-        if _sc == '지원학교':
-            st.caption("2026은 최종 배정 전이라 지원학교(최종배정 > 후기 > 전기 > 영재고 접수 > 희망) 기준입니다.")
+    # 2026 입시_트래킹에는 '배정학교' 열이 없다(최종배정 전) → 지원학교(최종배정>접수>희망)로 대체
+    _sc = '배정학교' if '배정학교' in df_full.columns else '지원학교'
+    if _sc == '지원학교':
+        st.caption("2026은 최종 배정 전이라 지원학교(최종배정 > 후기 > 전기 > 영재고 접수 > 희망) 기준입니다.")
 
-        if not df_full.empty and _sc in df_full.columns:
-            # 학교 통계
-            school_df = df_full[df_full[_sc] != ''].copy()
-            school_df['배정학교'] = school_df[_sc]
+    if not df_full.empty and _sc in df_full.columns:
+        # 학교 통계
+        school_df = df_full[df_full[_sc] != ''].copy()
+        school_df['배정학교'] = school_df[_sc]
 
-            if len(school_df) > 0:
-                school_stats = school_df.groupby('배정학교').agg({
-                    '성명': 'count',
-                }).rename(columns={'성명': '인원'})
+        if len(school_df) > 0:
+            school_stats = school_df.groupby('배정학교').agg({
+                '성명': 'count',
+            }).rename(columns={'성명': '인원'})
 
-                # 최종 합격자 포함 분석
-                if "_final_kind" in school_df.columns:
-                    school_stats['합격'] = school_df[school_df['_final_kind'] == 'final'].groupby('배정학교').size()
-                    school_stats['합격'] = school_stats['합격'].fillna(0).astype(int)
-                    school_stats['합격률(%)'] = (school_stats['합격'] / school_stats['인원'] * 100).round(1)
+            # 최종 합격자 포함 분석
+            if "_final_kind" in school_df.columns:
+                school_stats['합격'] = school_df[school_df['_final_kind'] == 'final'].groupby('배정학교').size()
+                school_stats['합격'] = school_stats['합격'].fillna(0).astype(int)
+                school_stats['합격률(%)'] = (school_stats['합격'] / school_stats['인원'] * 100).round(1)
 
-                school_stats = school_stats.sort_values('인원', ascending=False)
+            school_stats = school_stats.sort_values('인원', ascending=False)
 
-                st.subheader("📊 학교별 배정 현황")
+            st.subheader("📊 학교별 배정 현황")
 
-                col_school1, col_school2 = st.columns(2)
+            col_school1, col_school2 = st.columns(2)
 
-                with col_school1:
-                    st.write("**상위 10개 학교**")
+            with col_school1:
+                st.write("**상위 10개 학교**")
+                fig = px.bar(
+                    school_stats.head(10).reset_index(),
+                    x='배정학교',
+                    y='인원',
+                    title="상위 10개 배정 학교",
+                    color='인원'
+                )
+                st.plotly_chart(fig, use_container_width=True)
+
+            with col_school2:
+                if '합격률(%)' in school_stats.columns:
+                    st.write("**학교별 합격률**")
                     fig = px.bar(
-                        school_stats.head(10).reset_index(),
+                        school_stats[school_stats['합격'] > 0].reset_index(),
                         x='배정학교',
-                        y='인원',
-                        title="상위 10개 배정 학교",
-                        color='인원'
+                        y='합격률(%)',
+                        title="학교별 합격률 (합격자 있는 학교만)",
+                        range_y=[0, 100],
+                        color='합격률(%)',
+                        color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f']
                     )
                     st.plotly_chart(fig, use_container_width=True)
 
-                with col_school2:
-                    if '합격률(%)' in school_stats.columns:
-                        st.write("**학교별 합격률**")
-                        fig = px.bar(
-                            school_stats[school_stats['합격'] > 0].reset_index(),
-                            x='배정학교',
-                            y='합격률(%)',
-                            title="학교별 합격률 (합격자 있는 학교만)",
-                            range_y=[0, 100],
-                            color='합격률(%)',
-                            color_continuous_scale=['#ff6b6b', '#ffd93d', '#6bcf7f']
-                        )
-                        st.plotly_chart(fig, use_container_width=True)
+            st.divider()
 
-                st.divider()
+            st.subheader("📋 학교별 상세 통계")
+            st.dataframe(school_stats, use_container_width=True)
 
-                st.subheader("📋 학교별 상세 통계")
-                st.dataframe(school_stats, use_container_width=True)
+            st.divider()
 
-                st.divider()
+            # 유형별 배정 학교
+            st.subheader("🎯 지원 유형별 배정 학교")
 
-                # 유형별 배정 학교
-                st.subheader("🎯 지원 유형별 배정 학교")
+            if '유형' in school_df.columns:
+                for school_type in sorted(school_df['유형'].unique()):
+                    type_schools = school_df[school_df['유형'] == school_type]['배정학교'].value_counts().head(5)
+                    if len(type_schools) > 0:
+                        st.write(f"**{school_type}** → {', '.join(type_schools.index.tolist())}")
 
-                if '유형' in school_df.columns:
-                    for school_type in sorted(school_df['유형'].unique()):
-                        type_schools = school_df[school_df['유형'] == school_type]['배정학교'].value_counts().head(5)
-                        if len(type_schools) > 0:
-                            st.write(f"**{school_type}** → {', '.join(type_schools.index.tolist())}")
-
-            else:
-                st.info("ℹ️ 배정학교 정보가 없습니다.")
         else:
-            st.warning("⚠️ 데이터가 없습니다.")
+            st.info("ℹ️ 배정학교 정보가 없습니다.")
+    else:
+        st.warning("⚠️ 데이터가 없습니다.")
 
 # ──────────────────────────────────────────
 # TAB 11: 관리 도구 (모든 생성/동기화 기능)
 # ──────────────────────────────────────────
-with tab11:
+if section == "🔧 관리 도구":
     st.header("🔧 고입 관리 도구")
     st.markdown("설문지 응답 동기화 → 반별 시트 확인 → 아래 순서대로 실행하세요:")
 
@@ -2015,157 +2077,155 @@ with tab11:
 # ──────────────────────────────────────────
 # TAB 5: 학생 조회
 # ──────────────────────────────────────────
-if tab5 is not None:
-    with tab5:
-        st.header("🔍 학생 조회")
+if section == "🔍 학생 조회":
+    st.header("🔍 학생 조회")
 
-        if not df_full.empty and '성명' in df_full.columns:
-            search_name = st.text_input("📝 학생 이름 검색", placeholder="예: 강은서")
+    if not df_full.empty and '성명' in df_full.columns:
+        search_name = st.text_input("📝 학생 이름 검색", placeholder="예: 강은서")
 
-            if search_name:
-                # 조기졸업(2학년)도 검색은 되되 '2학년(조기졸업)' 표시를 붙인다
-                results = pd.concat([df_full, df_early])
-                results = results[results['성명'].str.contains(search_name, na=False)]
+        if search_name:
+            # 조기졸업(2학년)도 검색은 되되 '2학년(조기졸업)' 표시를 붙인다
+            results = pd.concat([df_full, df_early])
+            results = results[results['성명'].str.contains(search_name, na=False)]
 
-                if len(results) > 0:
-                    st.success(f"✅ {len(results)}명의 학생을 찾았습니다.")
+            if len(results) > 0:
+                st.success(f"✅ {len(results)}명의 학생을 찾았습니다.")
 
-                    for idx, (_, student) in enumerate(results.iterrows(), 1):
-                        with st.container():
-                            if student.get('조기졸업여부') == 'O':
-                                st.caption("🎓 2학년(조기졸업) — 3학년 집계에 포함되지 않음")
-                            col1, col2, col3, col4 = st.columns(4)
+                for idx, (_, student) in enumerate(results.iterrows(), 1):
+                    with st.container():
+                        if student.get('조기졸업여부') == 'O':
+                            st.caption("🎓 2학년(조기졸업) — 3학년 집계에 포함되지 않음")
+                        col1, col2, col3, col4 = st.columns(4)
 
-                            with col1:
-                                st.metric("반", student.get('반', '-'))
-                            with col2:
-                                st.metric("번호", student.get('번호', '-'))
-                            with col3:
-                                st.metric("성별", student.get('성별', '-'))
-                            with col4:
-                                st.metric("지원유형", student.get('유형', '-'))
+                        with col1:
+                            st.metric("반", student.get('반', '-'))
+                        with col2:
+                            st.metric("번호", student.get('번호', '-'))
+                        with col3:
+                            st.metric("성별", student.get('성별', '-'))
+                        with col4:
+                            st.metric("지원유형", student.get('유형', '-'))
 
-                            st.markdown("---")
+                        st.markdown("---")
 
-                            # 상세 정보
-                            col_a, col_b, col_c, col_d = st.columns(4)
+                        # 상세 정보
+                        col_a, col_b, col_c, col_d = st.columns(4)
 
-                            with col_a:
-                                st.write("**1차**")
-                                st.write(student.get('1차', '-'))
+                        with col_a:
+                            st.write("**1차**")
+                            st.write(student.get('1차', '-'))
 
-                            with col_b:
-                                st.write("**2차**")
-                                st.write(student.get('2차', '-'))
+                        with col_b:
+                            st.write("**2차**")
+                            st.write(student.get('2차', '-'))
 
-                            with col_c:
-                                st.write("**최종**")
-                                final = student.get('최종', '-')
-                                if final == '합격':
-                                    st.success(final)
-                                elif final == '불합격':
-                                    st.error(final)
-                                else:
-                                    st.write(final)
+                        with col_c:
+                            st.write("**최종**")
+                            final = student.get('최종', '-')
+                            if final == '합격':
+                                st.success(final)
+                            elif final == '불합격':
+                                st.error(final)
+                            else:
+                                st.write(final)
 
-                            with col_d:
-                                st.write("**배정학교**")
-                                st.write(student.get('배정학교', '-'))
+                        with col_d:
+                            st.write("**배정학교**")
+                            st.write(student.get('배정학교', '-'))
 
-                            st.write(f"**비고**: {student.get('비고', '-')}")
-                            st.divider()
-                else:
-                    st.warning("❌ 검색 결과가 없습니다.")
+                        st.write(f"**비고**: {student.get('비고', '-')}")
+                        st.divider()
             else:
-                st.info("💡 학생 이름을 입력하여 검색하세요.")
+                st.warning("❌ 검색 결과가 없습니다.")
         else:
-            st.warning("⚠️ 데이터가 없습니다.")
+            st.info("💡 학생 이름을 입력하여 검색하세요.")
+    else:
+        st.warning("⚠️ 데이터가 없습니다.")
 
 # ──────────────────────────────────────────
 # TAB 6: 반별 현황
 # ──────────────────────────────────────────
-if tab6 is not None:
-    with tab6:
-        st.header("📊 반별 진학 현황")
+if section == "📊 반별 현황":
+    st.header("📊 반별 진학 현황")
 
-        if not df_full.empty and '반' in df_full.columns:
-            classes = sorted(df_full['반'].dropna().unique())
+    if not df_full.empty and '반' in df_full.columns:
+        classes = sorted(df_full['반'].dropna().unique())
 
-            selected_class = st.selectbox(
-                "반 선택",
-                classes,
-                format_func=lambda x: f"{x}반"
-            )
+        selected_class = st.selectbox(
+            "반 선택",
+            classes,
+            format_func=lambda x: f"{x}반"
+        )
 
-            # 선택된 반의 데이터
-            class_df = df_full[df_full['반'] == selected_class]
+        # 선택된 반의 데이터
+        class_df = df_full[df_full['반'] == selected_class]
 
-            col1, col2, col3, col4 = st.columns(4)
+        col1, col2, col3, col4 = st.columns(4)
 
-            with col1:
-                st.metric("👥 전체 학생", len(class_df))
+        with col1:
+            st.metric("👥 전체 학생", len(class_df))
 
-            with col2:
-                if "_final_kind" in class_df.columns:
-                    passed = (class_df["_final_kind"] == "final").sum()
-                    st.metric("🎉 합격자", passed)
-                else:
-                    st.metric("🎉 합격자", 0)
+        with col2:
+            if "_final_kind" in class_df.columns:
+                passed = (class_df["_final_kind"] == "final").sum()
+                st.metric("🎉 합격자", passed)
+            else:
+                st.metric("🎉 합격자", 0)
 
-            with col3:
-                if '유형' in class_df.columns:
-                    early = len(class_df[class_df['유형'].isin(['과학고', '예술계고', '특성화고', '영재고'])])
-                    st.metric("🔵 전기고", early)
-                else:
-                    st.metric("🔵 전기고", 0)
+        with col3:
+            if '유형' in class_df.columns:
+                early = len(class_df[class_df['유형'].isin(['과학고', '예술계고', '특성화고', '영재고'])])
+                st.metric("🔵 전기고", early)
+            else:
+                st.metric("🔵 전기고", 0)
 
-            with col4:
-                if '유형' in class_df.columns:
-                    late = len(class_df[class_df['유형'].isin(['자사고', '외고/국제고', '일반고'])])
-                    st.metric("🟠 후기고", late)
-                else:
-                    st.metric("🟠 후기고", 0)
+        with col4:
+            if '유형' in class_df.columns:
+                late = len(class_df[class_df['유형'].isin(['자사고', '외고/국제고', '일반고'])])
+                st.metric("🟠 후기고", late)
+            else:
+                st.metric("🟠 후기고", 0)
 
-            st.divider()
+        st.divider()
 
-            # 지원 유형별 분포
-            col_chart1, col_chart2 = st.columns(2)
+        # 지원 유형별 분포
+        col_chart1, col_chart2 = st.columns(2)
 
-            with col_chart1:
-                if '유형' in class_df.columns and not class_df['유형'].isna().all():
-                    st.plotly_chart(_type_pie(_type_dist(class_df), f"{selected_class}반 지원 유형 분포"), use_container_width=True)
+        with col_chart1:
+            if '유형' in class_df.columns and not class_df['유형'].isna().all():
+                st.plotly_chart(_type_pie(_type_dist(class_df), f"{selected_class}반 지원 유형 분포"), use_container_width=True)
 
-            with col_chart2:
-                if "_final_label" in class_df.columns:
-                    final_dist = class_df['_final_label'].value_counts().reset_index()
-                    final_dist.columns = ['최종결과', '인원']
-                    final_dist = final_dist[final_dist['최종결과'].isin(['최종 합격', '1차 합격', '2차 합격', '예비', '포기', '불합격', '1차 불합격', '2차 불합격'])]
+        with col_chart2:
+            if "_final_label" in class_df.columns:
+                final_dist = class_df['_final_label'].value_counts().reset_index()
+                final_dist.columns = ['최종결과', '인원']
+                final_dist = final_dist[final_dist['최종결과'].isin(['최종 합격', '1차 합격', '2차 합격', '예비', '포기', '불합격', '1차 불합격', '2차 불합격'])]
 
-                    if not final_dist.empty:
-                        fig = px.bar(
-                            final_dist,
-                            x='최종결과',
-                            y='인원',
-                            title=f"{selected_class}반 최종 결과",
-                            color='최종결과'
-                        )
-                        st.plotly_chart(fig, use_container_width=True)
+                if not final_dist.empty:
+                    fig = px.bar(
+                        final_dist,
+                        x='최종결과',
+                        y='인원',
+                        title=f"{selected_class}반 최종 결과",
+                        color='최종결과'
+                    )
+                    st.plotly_chart(fig, use_container_width=True)
 
-            st.divider()
+        st.divider()
 
-            # 반별 학생 목록
-            st.subheader("📋 학생 목록")
+        # 반별 학생 목록
+        st.subheader("📋 학생 목록")
 
-            display_cols = ['번호', '성명', '성별', '유형', '1차', '2차', '최종', '배정학교']
-            available_cols = [col for col in display_cols if col in class_df.columns]
+        display_cols = ['번호', '성명', '성별', '유형', '1차', '2차', '최종', '배정학교']
+        available_cols = [col for col in display_cols if col in class_df.columns]
 
-            st.dataframe(
-                class_df[available_cols].sort_values('번호'),
-                use_container_width=True,
-                hide_index=True
-            )
-        else:
-            st.warning("⚠️ 데이터가 없습니다.")
+        st.dataframe(
+            class_df[available_cols].sort_values('번호'),
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.warning("⚠️ 데이터가 없습니다.")
 
 # ──────────────────────────────────────────
 # TAB 7: 동기화 상태
@@ -2208,6 +2268,8 @@ with col1:
 with col2:
     if st.button("🔄 데이터 새로고침", use_container_width=True):
         st.cache_data.clear()
+        with st.spinner("시트에서 다시 읽는 중..."):
+            get_snapshots().refresh()  # 스냅샷 즉시 갱신(끝나면 새 데이터로 다시 그림)
         st.rerun()
 
 with col3:
