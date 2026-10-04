@@ -1,5 +1,6 @@
 """schedule_alert 선택 로직·중복 방지 검증 (시트 접근 없음)."""
 import datetime as dt
+import json
 import sys
 from pathlib import Path
 
@@ -78,6 +79,59 @@ def test_dedupe_and_send(tmp_path, monkeypatch=None):
     n = len(calls)
     assert sa.run(today, False, events, lambda m: calls.append(m) or True) == 0     # 재실행 → 발송 없음
     assert len(calls) == n and calls[-1].startswith("📅 고입 일정 알림 (10/04)")
+
+
+def test_pick_sender(monkeypatch):
+    monkeypatch.setenv("SCHEDULE_ALERT_SENDER", "local")
+    assert sa.pick_sender() is sa.send_local
+    monkeypatch.delenv("SCHEDULE_ALERT_SENDER")
+    fake = type(sys)("auto_sync")
+    fake.send_telegram = lambda m: True
+    monkeypatch.setitem(sys.modules, "auto_sync", fake)
+    assert sa.pick_sender() is fake.send_telegram
+
+
+def test_key_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("SCHEDULE_ALERT_KEY", "/x/k.json")
+    assert sa._key_file() == "/x/k.json"
+    monkeypatch.delenv("SCHEDULE_ALERT_KEY")
+    monkeypatch.setattr(sa.Path, "home", lambda: tmp_path)
+    assert sa._key_file().startswith("/home/rjegj")          # 홈에 없으면 기존 경로
+    (tmp_path / "projects/.secrets").mkdir(parents=True)
+    (tmp_path / "projects/.secrets/service_key.json").write_text("{}")
+    assert sa._key_file() == str(tmp_path / "projects/.secrets/service_key.json")
+
+
+def test_send_local(monkeypatch, tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("# c\nATTENDANCE_TELEGRAM_TOKEN=SECRET123\nexport ATTENDANCE_TELEGRAM_CHAT_ID='42'\n")
+    monkeypatch.setattr(sa, "ENV_FILE", env)
+    for k in ("ATTENDANCE_TELEGRAM_TOKEN", "ATTENDANCE_TELEGRAM_CHAT_ID"):
+        monkeypatch.delenv(k, raising=False)
+    seen = {}
+
+    class R:
+        def __init__(self, ok): self.ok = ok
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return json.dumps({"ok": self.ok}).encode()
+
+    def fake(req, timeout):
+        seen["url"], seen["body"] = req.full_url, json.loads(req.data)
+        return R(seen.get("ok", True))
+    monkeypatch.setattr(sa.urllib.request, "urlopen", fake)
+    assert sa.send_local("안녕") is True
+    assert seen["url"].endswith("/botSECRET123/sendMessage")
+    assert seen["body"] == {"chat_id": "42", "text": "안녕", "parse_mode": "HTML"}
+    seen["ok"] = False
+    assert sa.send_local("x") is False                      # Telegram 이 ok=false
+    def boom(req, timeout): raise OSError("SECRET123 down")
+    monkeypatch.setattr(sa.urllib.request, "urlopen", boom)
+    assert sa.send_local("x") is False
+    monkeypatch.setattr(sa, "ENV_FILE", tmp_path / "none")
+    assert sa.send_local("x") is False                      # 자격증명 없음
+    cap = capsys.readouterr()
+    assert "SECRET123" not in cap.out + cap.err             # 토큰 비노출
 
 
 if __name__ == "__main__":

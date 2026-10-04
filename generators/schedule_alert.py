@@ -15,7 +15,10 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -27,7 +30,18 @@ sys.path.insert(0, str(PROJECT))
 from schedule_schema import COLS, SHEET_TITLE, parse_row  # noqa: E402
 
 SENT_FILE = PROJECT / "logs" / "schedule_alert_sent.json"
-KEY_FILE = "/home/rjegj/projects/.secrets/service_key.json"
+
+
+def _key_file() -> str:
+    """서비스 키: 환경변수 > ~/projects/.secrets (mh_bot·이 PC 공통) > 기존 하드코딩 경로."""
+    env = os.environ.get("SCHEDULE_ALERT_KEY")
+    if env:
+        return env
+    home = Path.home() / "projects/.secrets/service_key.json"
+    return str(home) if home.exists() else "/home/rjegj/projects/.secrets/service_key.json"
+
+
+ENV_FILE = Path.home() / "projects/.secrets/.env"
 SHEET_ID = "14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0"
 DEFAULT_ALARMS = [7, 1]
 PERIOD_ALARMS = {7, 0}
@@ -75,7 +89,7 @@ def load_events() -> list[dict]:
     import gspread
     from google.oauth2.service_account import Credentials
     gc = gspread.authorize(Credentials.from_service_account_file(
-        KEY_FILE, scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"]))
+        _key_file(), scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"]))
     rows = gc.open_by_key(SHEET_ID).worksheet(SHEET_TITLE).get_values()
     events = []
     for r in rows[1:]:
@@ -84,6 +98,47 @@ def load_events() -> list[dict]:
             e["status"] = (r[COLS["상태"]] if len(r) > COLS["상태"] else "").strip()
             events.append(e)
     return events
+
+
+def _read_env(path: Path) -> dict:
+    out = {}
+    try:
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            ln = ln.strip()
+            if ln and not ln.startswith("#") and "=" in ln:
+                k, v = ln.split("=", 1)
+                out[k.strip().removeprefix("export ").strip()] = v.strip().strip("\"'")
+    except OSError:
+        pass
+    return out
+
+
+def send_local(text: str) -> bool:
+    """mh_bot 에서 직접 발송(auto_sync._REMOTE_PROG 와 같은 동작). 토큰은 출력하지 않는다."""
+    env = _read_env(ENV_FILE)
+    tok = os.environ.get("ATTENDANCE_TELEGRAM_TOKEN") or env.get("ATTENDANCE_TELEGRAM_TOKEN")
+    chat = os.environ.get("ATTENDANCE_TELEGRAM_CHAT_ID") or env.get("ATTENDANCE_TELEGRAM_CHAT_ID")
+    if not tok or not chat:
+        print("Telegram 자격증명 없음: ~/projects/.secrets/.env 확인", file=sys.stderr)
+        return False
+    body = json.dumps({"chat_id": chat, "text": text, "parse_mode": "HTML"}).encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{tok}/sendMessage", data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return bool(json.load(r).get("ok"))
+    except urllib.error.HTTPError as e:
+        print(f"Telegram HTTP {e.code}", file=sys.stderr)  # 토큰이 든 URL·본문은 찍지 않음
+    except Exception as e:
+        print(f"Telegram 실패: {type(e).__name__}", file=sys.stderr)
+    return False
+
+
+def pick_sender():
+    if os.environ.get("SCHEDULE_ALERT_SENDER") == "local":
+        return send_local
+    from auto_sync import send_telegram  # 이 PC: ssh 로 mh_bot 에 전달
+    return send_telegram
 
 
 def load_sent() -> set[str]:
@@ -108,7 +163,7 @@ def run(today: dt.date, dry_run: bool, events=None, send=None) -> int:
             print(f"[{ts}] dry-run — 발송·기록 안 함 ({len(alerts)}건)")
             return 0
         if send is None:
-            from auto_sync import send_telegram as send
+            send = pick_sender()
         if not send(msg):
             print(f"[{ts}] 발송 실패 ({len(alerts)}건) — 기록 안 함", file=sys.stderr)
             return 1

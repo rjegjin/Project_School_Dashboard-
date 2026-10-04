@@ -5,6 +5,12 @@
 
 ---
 
+## v2.7.0 — 2026-10-04
+
+- feat: 일정 알림 실행 위치를 이 PC cron에서 **mh_bot의 systemd --user 타이머**(`schedule-alert.timer`, 매일 08:10·16:10 KST, Persistent=true)로 이전. 일정 발송은 중요한데 이 PC는 꺼져 있을 수 있어서다. 중복 방지 키 파일(`logs/schedule_alert_sent.json`)은 mh_bot 쪽에만 생기며, 알림 스케줄러는 mh_bot 한 곳뿐이다(이 PC cron 두 줄 제거).
+- `generators/schedule_alert.py`: 서비스 키는 `SCHEDULE_ALERT_KEY` > `~/projects/.secrets/service_key.json` > 기존 경로 순. `SCHEDULE_ALERT_SENDER=local`이면 ssh 없이 mh_bot에서 직접 Telegram 발송(`send_local`), 아니면 기존 `auto_sync.send_telegram`(ssh 경유).
+- 배포: `scripts/deploy_schedule_alert_to_mhbot.sh`(멱등; schedule_alert.py·schedule_schema.py·유닛 복사 후 타이머 enable). 유닛 원본은 `deploy/mhbot/`. 이 PC는 시트·코드 원본만 보관, 코드를 고치면 배포 스크립트를 다시 실행한다.
+
 ## v2.6.0 — 2026-10-04
 
 - feat: 전체 현황 탭에 "🏷 특별전형 현황" 섹션(유형 분포 아래, 조기졸업 위). `특별전형_트래킹` 시트를 읽어 종류별 인원 카드·막대(0명 종류 숨김), 접이식 반×종류 교차표·종류별 명단(반·번호·이름). 사이드바 반 필터를 따르고 반 필터 중엔 전체 기준 한 줄을 병기. 집계는 `generators/special_status.py`, 테스트 `tests/test_special_status.py`.

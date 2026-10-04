@@ -1,0 +1,12 @@
+[Unit]
+Description=Highschool schedule Telegram alert
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=SCHEDULE_ALERT_SENDER=local
+WorkingDirectory=%h/projects/Project_HighSchool_apply_Dashboard
+ExecStart=%h/projects/unified_venv/bin/python %h/projects/Project_HighSchool_apply_Dashboard/generators/schedule_alert.py
+StandardOutput=journal
+StandardError=journal
