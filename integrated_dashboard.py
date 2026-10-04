@@ -17,6 +17,7 @@ import paramiko
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "generators"))
 from generate_table import result_status as _result_status  # noqa: E402
 from submission_status import fetch_submission  # noqa: E402
+import special_status as sp  # noqa: E402
 
 
 # ==========================================
@@ -161,23 +162,6 @@ def load_2026_data():
         return pd.DataFrame()
 
 @st.cache_data(ttl=300)
-def load_2026_progress_data():
-    """2026년 입시 진행 현황 데이터 (Google Sheets - 입시 진행 현황)"""
-    try:
-        client = get_sheets_client()
-        ss = client.open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
-
-        progress_sht = ss.worksheet("입시 진행 현황")
-        progress_data = progress_sht.get_all_values()
-
-        if len(progress_data) < 2:
-            return pd.DataFrame()
-
-        return _norm_class(pd.DataFrame(progress_data[1:], columns=progress_data[0]))
-    except Exception as e:
-        return pd.DataFrame()
-
-@st.cache_data(ttl=300)
 def load_2026_schedule():
     """'일정' 시트(읽기 전용). 실패하면 예외 → 호출부가 ANNUAL_WORKFLOW.md로 폴백."""
     ss = get_sheets_client().open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
@@ -193,6 +177,12 @@ def load_2026_submission():
     """반별 제출 현황 (집계 기준은 submission_status.py 참고)."""
     ss = get_sheets_client().open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
     return fetch_submission(ss)
+
+@st.cache_data(ttl=300)
+def load_2026_special():
+    """'특별전형_트래킹' 시트(읽기 전용). 집계·개인정보 규칙은 special_status.py 참고."""
+    ss = get_sheets_client().open_by_key("14VeC3Dxj0Ou5-ddWTwfzktuWfB0Eoz_2CcDwNZPVEH0")
+    return sp.fetch_special(ss)
 
 def load_2025_final_results():
     """2025 최종 합불 시트에서 합격자 정보 추출"""
@@ -590,7 +580,6 @@ if data_year == "2026 (실시간)":
         "📝 학생부 점검",
         "🔧 관리 도구"
     ])
-    tab_progress = None
 else:
     tab0, tab1, tab2, tab3, tab4, tab11 = st.tabs([
         "📅 연간 일정",
@@ -600,7 +589,7 @@ else:
         "📊 심층 분석",
         "🔧 관리 도구"
     ])
-    tab5 = tab6 = tab7 = tab9 = tab12 = tab_submit = tab_progress = None
+    tab5 = tab6 = tab7 = tab9 = tab12 = tab_submit = None
 
 # ──────────────────────────────────────────
 # TAB 0: 연간 일정
@@ -765,6 +754,41 @@ with tab1:
                         except Exception:
                             pass
                     st.dataframe(_show, hide_index=True, use_container_width=True)
+
+        # 🏷 특별전형 현황 (2026만). 읽기 실패·0명이면 경고/숨김. 학폭은 숫자만(special_status.py)
+        if tab_submit is not None:
+            try:
+                _sp_full = sp.drop_early(load_2026_special(), df_early)
+            except Exception as e:
+                _sp_full = None
+                st.warning(f"⚠️ 특별전형 현황을 읽지 못했습니다: {e}")
+            if _sp_full is not None and sp.counts(_sp_full):
+                st.divider()
+                st.subheader("🏷 특별전형 현황")
+                _sp_sel = _sp_full[_sp_full["반"].isin(set(df["반"].astype(str)))]
+                _sp_c = sp.display_counts(_sp_sel, _sp_full)
+                if _sp_c:
+                    for _col, (_k, _n) in zip(st.columns(len(_sp_c)), _sp_c.items()):
+                        _col.metric(_k + (" (전체)" if _k == sp.SENSITIVE and len(_sp_sel) < len(_sp_full) else ""), f"{_n}명")
+                    st.plotly_chart(px.bar(pd.DataFrame({"종류": list(_sp_c), "인원": list(_sp_c.values())}),
+                                           x="종류", y="인원", text="인원", title="특별전형 종류별 인원"),
+                                    use_container_width=True, key="ov_special_bar")
+                if len(_sp_sel) < len(_sp_full):
+                    st.caption("전체 기준: " + " · ".join(f"{k} {n}" for k, n in sp.counts(_sp_full).items())
+                               + " (학생 1명이 여러 종류일 수 있어 합계는 인원수와 다름)")
+                _ct = sp.cross_table(_sp_sel)
+                if not _ct.empty:
+                    with st.expander("반별 교차표 (반 × 종류, 학폭 제외)"):
+                        st.dataframe(_ct, use_container_width=True)
+                _rosters = {k: sp.roster(_sp_sel, k) for k in _sp_c if k != sp.SENSITIVE}
+                with st.expander("종류별 명단 (반·번호·이름)"):
+                    for _k, _r in _rosters.items():
+                        if len(_r):
+                            st.markdown(f"**{_k}** {len(_r)}명")
+                            st.dataframe(_r, hide_index=True, use_container_width=True)
+                    if any(len(r) != _sp_c[k] for k, r in _rosters.items()):
+                        st.caption("개인정보 보호 규칙으로 일부 학생은 명단에서 제외될 수 있어 카드 인원과 다를 수 있습니다.")
+                st.caption("학폭은 인원 숫자만 표시합니다(명단·반별 표 없음, 반 필터와 무관하게 전체 기준). 출처: 특별전형_트래킹 · 5분 캐시")
 
         st.divider()
         
@@ -1068,9 +1092,6 @@ if tab12 is not None:
             )
 
 
-# ──────────────────────────────────────────
-# TAB 5: 입시 진행 현황 (2026만)
-# ──────────────────────────────────────────
 # ──────────────────────────────────────────
 # TAB 8: 데이터 검증 리포트
 # ──────────────────────────────────────────
@@ -2149,130 +2170,6 @@ if tab6 is not None:
 # ──────────────────────────────────────────
 # TAB 7: 동기화 상태
 # ──────────────────────────────────────────
-# ──────────────────────────────────────────
-# TAB 8: 입시 진행 현황 (기존)
-# ──────────────────────────────────────────
-if tab_progress is not None:
-    with tab_progress:
-        st.header("📋 입시 진행 현황 (기준: 희망 + 시기 슬롯)")
-
-        progress_df = load_2026_progress_data()
-
-        if not progress_df.empty:
-            # 헬퍼: 시기 슬롯 nonempty 체크
-            def slot_nonempty(row):
-                return any(str(row.get(col, '')).strip() for col in ['영재고', '전기', '후기'])
-
-            # 헬퍼: 슬롯이 "최종합" 결과를 포함하는지 체크
-            def has_final_pass(row):
-                for col in ['영재고', '전기', '후기']:
-                    cell = str(row.get(col, '')).strip()
-                    if cell.endswith('최종합'):
-                        return True
-                return False
-
-            # 데이터 정제
-            progress_df['희망유형'] = progress_df.get('희망유형', '')
-            progress_df['비고'] = progress_df.get('비고', '')
-            progress_df['최종배정'] = progress_df.get('최종배정', '')
-
-            # 통계
-            col1, col2, col3, col4 = st.columns(4)
-
-            total = len(progress_df)
-            received = progress_df.apply(slot_nonempty, axis=1).sum()
-            final_pass = progress_df.apply(has_final_pass, axis=1).sum()
-            assigned = (progress_df['최종배정'] != '').sum()
-
-            with col1:
-                st.metric("📊 총 인원", f"{total}명", "")
-
-            with col2:
-                st.metric("📬 접수 진행", f"{received}명", f"{(received/total*100):.1f}%" if total > 0 else "")
-
-            with col3:
-                st.metric("🎉 최종합", f"{final_pass}명", f"{(final_pass/total*100):.1f}%" if total > 0 else "")
-
-            with col4:
-                st.metric("✅ 배정 완료", f"{assigned}명", f"{(assigned/total*100):.1f}%" if total > 0 else "")
-
-            st.divider()
-
-            # 희망유형 분포 & 진행 단계 분포
-            col1, col2 = st.columns(2)
-
-            with col1:
-                if '희망유형' in progress_df.columns:
-                    type_dist = progress_df[progress_df['희망유형'] != '']['희망유형'].value_counts().reset_index()
-                    type_dist.columns = ['희망유형', '인원']
-
-                    fig = px.pie(
-                        type_dist,
-                        values='인원',
-                        names='희망유형',
-                        title="희망유형 분포"
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
-
-            with col2:
-                if '비고' in progress_df.columns:
-                    status_dist = progress_df[progress_df['비고'] != '']['비고'].value_counts().reset_index()
-                    status_dist.columns = ['진행상태', '인원']
-
-                    if not status_dist.empty:
-                        fig = px.bar(
-                            status_dist,
-                            x='진행상태',
-                            y='인원',
-                            title="진행 단계 분포"
-                        )
-                        st.plotly_chart(fig, use_container_width=True)
-
-            st.divider()
-
-            # 희망유형별 상세 통계
-            st.subheader("📈 희망유형별 상세 통계")
-
-            if '희망유형' in progress_df.columns:
-                type_stats = progress_df.groupby('희망유형').agg({
-                    '성명': 'count',
-                }).rename(columns={'성명': '총인원'})
-
-                type_stats['접수'] = progress_df.groupby('희망유형').apply(
-                    lambda grp: grp.apply(slot_nonempty, axis=1).sum()
-                )
-                type_stats['최종합'] = progress_df.groupby('희망유형').apply(
-                    lambda grp: grp.apply(has_final_pass, axis=1).sum()
-                )
-                type_stats['배정'] = progress_df.groupby('희망유형').apply(
-                    lambda grp: (grp['최종배정'] != '').sum()
-                )
-
-                st.dataframe(type_stats, use_container_width=True)
-
-            st.divider()
-
-            # 상세 데이터 테이블
-            st.subheader("📋 전체 지원 현황")
-
-            # 표시할 컬럼 선택
-            display_cols = ['학년', '반', '번호', '성명', '성별', '희망유형', '영재고', '전기', '후기', '최종배정', '비고']
-            available_cols = [col for col in display_cols if col in progress_df.columns]
-
-            st.dataframe(
-                progress_df[available_cols].sort_values([c for c in ['학년', '반', '번호'] if c in available_cols], ascending=[c != '학년' for c in ['학년', '반', '번호'] if c in available_cols]),
-                use_container_width=True,
-                hide_index=True
-            )
-        else:
-            st.warning("⚠️ 입시 진행 현황 데이터가 없습니다.")
-            st.info("""
-            입시 진행 현황 시트를 생성하려면:
-            ```bash
-            python generators/build_progress_from_tracking.py 2026
-            ```
-            """)
-
 # ──────────────────────────────────────────
 # 하단 다운로드 영역
 # ──────────────────────────────────────────
