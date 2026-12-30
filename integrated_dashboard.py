@@ -1821,8 +1821,8 @@ if section == "🔧 관리 도구":
 
         if html_files or excel_files:
             # 리포트 분류 (_legacy/ 폴더 파일은 이미 위에서 제외됨)
-            early_reports   = sorted([f for f in html_files if '전기고' in f])
-            late_reports    = sorted([f for f in html_files if '후기고' in f])
+            early_reports   = sorted([f for f in html_files if '전기고' in f or '_early_' in f])
+            late_reports    = sorted([f for f in html_files if '후기고' in f or '_late_' in f])
             special_reports = sorted([f for f in html_files if f not in early_reports + late_reports])
 
             # 탭 구성

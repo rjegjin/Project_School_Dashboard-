@@ -242,7 +242,7 @@ class MokilReportGenerator:
             summary_html += '</div>'
         summary_html += f'<div class="stats-total-box">전체 합격 인원: 총 {total_all}명 (남: {total_m}명, 여: {total_f}명)</div></div>'
 
-        output_dir = "reports"
+        output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "reports")
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
             
@@ -321,7 +321,7 @@ class MokilReportGenerator:
             print(f"   ⚠️ 자동 열기 실패: {e}")
 
     def save_excel(self):
-        output_dir = "reports"
+        output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "reports")
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
             
