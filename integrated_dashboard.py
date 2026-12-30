@@ -479,13 +479,15 @@ with st.sidebar:
     manage_col1, manage_col2 = st.columns(2)
 
     with manage_col1:
-        if st.button("📌 메인대시보드", use_container_width=True, key="main_dashboard"):
+        ok = st.checkbox("📌 메인 탭 덮어쓰기 확인", key="main_dashboard_ok")
+        if st.button("📌 메인대시보드", use_container_width=True, key="main_dashboard", disabled=not ok):
             with st.spinner("메인 대시보드 생성 중..."):
                 try:
                     import subprocess
                     result = subprocess.run([
                         VENV_PYTHON,
-                        "Project_HighSchool_apply_Dashboard/generators/create_main_dashboard.py"
+                        "Project_HighSchool_apply_Dashboard/generators/create_main_dashboard.py",
+                        "--yes",
                     ], capture_output=True, text=True, timeout=30)
                     if result.returncode == 0:
                         st.success("✅ 메인 대시보드 생성 완료!")
@@ -1624,14 +1626,16 @@ if section == "🔧 관리 도구":
         st.subheader("3️⃣ 대시보드 생성")
 
         st.warning("⚠️ 일회성 — 기존 📌 메인 탭(하이퍼링크·응답률) 전체 덮어씀")
-        if st.button("📌 메인 대시보드 생성 [일회성]", use_container_width=True, key="tool_main_dashboard"):
+        ok = st.checkbox("📌 메인 탭 덮어쓰기 확인", key="tool_main_dashboard_ok")
+        if st.button("📌 메인 대시보드 생성 [일회성]", use_container_width=True, key="tool_main_dashboard", disabled=not ok):
             st.info("최초 1회 세팅 전용 — 이미 내용이 있으면 주의!")
             with st.spinner("메인 대시보드 생성 중..."):
                 try:
                     import subprocess
                     result = subprocess.run([
                         VENV_PYTHON,
-                        "Project_HighSchool_apply_Dashboard/generators/create_main_dashboard.py"
+                        "Project_HighSchool_apply_Dashboard/generators/create_main_dashboard.py",
+                        "--yes",
                     ], capture_output=True, text=True, timeout=60)
                     if result.returncode == 0:
                         st.success("✅ 메인 대시보드 생성 완료!")
