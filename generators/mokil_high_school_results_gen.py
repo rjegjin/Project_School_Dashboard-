@@ -43,7 +43,7 @@ class MokilReportGenerator:
     def set_date(self) -> None:
         print("-" * 50)
         if self.mode == 'early':
-            default_date = "2025. 12. 3."
+            default_date = datetime.date.today().strftime("%Y. %m. %d.")
             prompt_msg = f"⚡ [전기고] 기준일 입력 (Enter = 기본값 '{default_date}'): "
         else:
             default_date = datetime.date.today().strftime("%Y. %m. %d.")
