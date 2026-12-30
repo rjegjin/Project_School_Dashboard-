@@ -1810,7 +1810,7 @@ if section == "🔧 관리 도구":
     # 📊 리포트 뷰어 섹션
     st.subheader("📊 생성된 리포트 뷰어")
 
-    report_dir = "reports"
+    report_dir = os.path.join(PROJECT_ROOT, "reports")
     if os.path.exists(report_dir):
         html_files = [f for f in os.listdir(report_dir) if f.endswith('.html') and not f.startswith('_')]
         excel_files = [f for f in os.listdir(report_dir) if f.endswith('.xlsx') and not f.startswith('_')]
@@ -1819,14 +1819,13 @@ if section == "🔧 관리 도구":
             # 리포트 분류 (_legacy/ 폴더 파일은 이미 위에서 제외됨)
             early_reports   = sorted([f for f in html_files if '전기고' in f])
             late_reports    = sorted([f for f in html_files if '후기고' in f])
-            special_reports = sorted([f for f in html_files if '특별전형' in f])
-            other_reports   = sorted([f for f in html_files if f not in early_reports + late_reports + special_reports])
+            special_reports = sorted([f for f in html_files if f not in early_reports + late_reports])
 
             # 탭 구성
             tab_early, tab_late, tab_special, tab_excel = st.tabs([
                 f"🎯 전기고 ({len(early_reports)})",
                 f"🍂 후기고 ({len(late_reports)})",
-                f"🏷️ 특별전형 ({len(special_reports)})",
+                f"🏷️ 특별전형·전체 ({len(special_reports)})",
                 f"📊 Excel ({len(excel_files)})"
             ])
 
@@ -1917,7 +1916,7 @@ if section == "🔧 관리 도구":
             # ─── 특별전형 리포트 탭 ───
             with tab_special:
                 if special_reports:
-                    st.markdown("**📥 특별전형 현황 리포트 다운로드**")
+                    st.markdown("**📥 특별전형·전체 현황 리포트 다운로드**")
                     cols = st.columns(len(special_reports))
                     for idx, report in enumerate(special_reports):
                         with cols[idx]:
@@ -2013,7 +2012,7 @@ if section == "🔧 관리 도구":
                         st.success("✅ 특별전형_현황.html 생성 완료!")
                         st.code(result.stdout, language="text")
                         # 다운로드 버튼
-                        special_html_path = os.path.join("reports", "특별전형_현황.html")
+                        special_html_path = os.path.join(PROJECT_ROOT, "reports", "특별전형_현황.html")
                         if os.path.exists(special_html_path):
                             with open(special_html_path, "rb") as f:
                                 st.download_button(
